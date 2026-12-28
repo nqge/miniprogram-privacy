@@ -1,0 +1,15 @@
+# /root/.config/systemd/user/openclaw-backup-audit.service
+[Unit]
+Description=每日备份审计（替代 agentTurn 型 cron：脚本 0.18 秒完成，不消耗模型额度）
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/.openclaw/workspace
+ExecStart=/usr/bin/bash /root/.openclaw/workspace/scripts/run_logged.sh backup-audit /usr/bin/bash /root/.openclaw/workspace/scripts/backup_audit.sh
+SuccessExitStatus=1
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/share/pnpm
+Environment=XDG_RUNTIME_DIR=/run/user/0
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+Environment=HOME=/root
+Environment=OPENCLAW_LOG_LEVEL=warn
+TimeoutStartSec=300

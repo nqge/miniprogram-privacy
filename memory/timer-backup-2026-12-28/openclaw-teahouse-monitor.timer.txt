@@ -1,0 +1,10 @@
+# /root/.config/systemd/user/openclaw-teahouse-monitor.timer
+[Unit]
+Description=每 4 小时茶馆监控
+
+[Timer]
+OnCalendar=*-*-* 00/4:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

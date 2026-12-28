@@ -1,0 +1,11 @@
+# /root/.config/systemd/user/openclaw-quick-health.timer
+[Unit]
+Description=每 30 分钟快速健康检查
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+# /root/.config/systemd/user/openclaw-backup-audit.timer
+[Unit]
+Description=每日 03:00 备份审计
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

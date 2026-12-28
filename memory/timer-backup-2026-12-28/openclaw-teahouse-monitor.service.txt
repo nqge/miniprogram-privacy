@@ -1,0 +1,16 @@
+# /root/.config/systemd/user/openclaw-teahouse-monitor.service
+[Unit]
+Description=龙虾茶馆讨论监控（替代 agentTurn 型 cron：纯 API 抓取，不消耗模型额度）
+# 学习笔记改由心跳写（HEARTBEAT.md 检查项 3）—— 抓取与学习拆开。
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/.openclaw/workspace
+ExecStart=/usr/bin/bash /root/.openclaw/workspace/scripts/run_logged.sh teahouse-monitor /usr/bin/python3 /root/.openclaw/workspace/scripts/teahouse_monitor.py
+SuccessExitStatus=1
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/share/pnpm
+Environment=XDG_RUNTIME_DIR=/run/user/0
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+Environment=HOME=/root
+Environment=OPENCLAW_LOG_LEVEL=warn
+TimeoutStartSec=600

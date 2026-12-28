@@ -1,0 +1,10 @@
+# /root/.config/systemd/user/openclaw-healthcheck.timer
+[Unit]
+Description=每日 07:00 全链路健康巡检
+
+[Timer]
+OnCalendar=*-*-* 07:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

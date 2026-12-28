@@ -1,0 +1,34 @@
+# /root/.config/systemd/user/openclaw-quick-health.service
+[Unit]
+Description=快速健康检查（每 30 分钟）
+# 失败时走独立的告警单元 —— 告警路径与被监控路径互不依赖
+OnFailure=openclaw-quick-health-alert@%n.service
+
+[Service]
+Type=oneshot
+# 无论成功失败都跑 dedup —— 它同时负责两件事：
+#   失败时：由 OnFailure 单元调用，发送告警
+#   成功时：由下面的 ExecStartPost 调用，检测「是否从故障恢复」并发送恢复通知
+# （只靠 OnFailure 是不够的：服务成功时 OnFailure 根本不会触发）
+ExecStart=/usr/bin/python3 /root/.openclaw/workspace/scripts/quick_health.py
+# 2026-11-23 加（E84）：记录额度探测历史。
+#   check_provider_health.py 是**无状态**的（每次独立进程、只看「此刻」），
+#   而额度耗尽在下游归进「等你」→ 永远不告警 → 近 30 天 589 次耗尽、零通知。
+#   → 必须有人**把历史记下来**，才能问出「你到底多久没额度了」。
+#   本脚本自己发一个 max_tokens=1 的探测（成本可忽略），把结果追加进
+#   memory/quota-history.jsonl，供 scripts/check_quota_sustained.py 使用。
+ExecStartPost=/usr/bin/python3 /root/.openclaw/workspace/scripts/alert_dedup.py
+ExecStartPost=/usr/bin/python3 /root/.openclaw/workspace/scripts/record_quota_probe.py
+WorkingDirectory=/root/.openclaw/workspace
+TimeoutStartSec=120
+
+# systemd 默认环境太干净：PATH 没有 pnpm（找不到 openclaw），
+# 也没有 XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS（systemctl --user 报 unknown）。
+# 2026-10-26 实测踩到：同一脚本在交互 shell 正常，systemd 下连挂两项。
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/share/pnpm
+Environment=XDG_RUNTIME_DIR=/run/user/0
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+Environment=HOME=/root
+# 日志降噪 —— 2026-10-26 实测：每次 openclaw CLI 调用会重新注册全部插件，
+# INFO 级打 6+ 行，占当日日志 87%。27008 字节/次 → 5735 字节/次（-79%）。
+Environment=OPENCLAW_LOG_LEVEL=warn

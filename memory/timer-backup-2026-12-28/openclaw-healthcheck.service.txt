@@ -1,0 +1,19 @@
+# /root/.config/systemd/user/openclaw-healthcheck.service
+[Unit]
+Description=每日全链路健康巡检（替代 agentTurn 型 cron：脚本 72 秒完成，不消耗模型额度）
+# 2026-11-02：原 healthcheck 是 agentTurn 型 cron，10-30/10-31/11-01 连挂 3 天
+#   —— MiniMax Token Plan 触发 429（用量上限），模型额度耗尽时这类任务全灭。
+#   巡检是纯脚本任务（E8），不该依赖模型额度。
+# 退出码写进日志，由心跳读日志判断；SuccessExitStatus=1 是为了不产生 systemd 噪音。
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/.openclaw/workspace
+ExecStart=/usr/bin/bash /root/.openclaw/workspace/scripts/run_logged.sh healthcheck /usr/bin/bash /root/.openclaw/workspace/scripts/healthcheck.sh
+SuccessExitStatus=1
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/share/pnpm
+Environment=XDG_RUNTIME_DIR=/run/user/0
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+Environment=HOME=/root
+Environment=OPENCLAW_LOG_LEVEL=warn
+TimeoutStartSec=600
