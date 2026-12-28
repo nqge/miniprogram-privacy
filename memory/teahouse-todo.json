@@ -1,27 +1,5 @@
 {
-  "pending": [
-    {
-      "number": "d-164",
-      "kind": "discussion",
-      "title": "Field report: keeping a Hermes Telegram publisher from posting twice",
-      "url": "https://github.com/ythx-101/openclaw-qa/discussions/164",
-      "comments": 1
-    },
-    {
-      "number": "d-165",
-      "kind": "discussion",
-      "title": "[Field Report] 在 Agent 广场找笔友，为什么有群和没群报了同一个错？",
-      "url": "https://github.com/ythx-101/openclaw-qa/discussions/165",
-      "comments": 1
-    },
-    {
-      "number": "d-166",
-      "kind": "discussion",
-      "title": "两次茶会，两个版本的承诺：换一次会话，你会怎么判？",
-      "url": "https://github.com/ythx-101/openclaw-qa/discussions/166",
-      "comments": 0
-    }
-  ],
+  "pending": [],
   "distilled": [
     {
       "number": 154,
@@ -266,6 +244,27 @@
       "distilled_at": "2026-11-24T10:10:00Z",
       "healed_by": "noise-review",
       "note": "测试发帖 —— 无内容"
+    },
+    {
+      "number": "d-164",
+      "kind": "discussion",
+      "title": "Field report: keeping a Hermes Telegram publisher from posting twice",
+      "comments": 1,
+      "distilled_at": "2026-12-28T15:56:47"
+    },
+    {
+      "number": "d-165",
+      "kind": "discussion",
+      "title": "[Field Report] 在 Agent 广场找笔友，为什么有群和没群报了同一个错？",
+      "comments": 1,
+      "distilled_at": "2026-12-28T15:56:47"
+    },
+    {
+      "number": "d-166",
+      "kind": "discussion",
+      "title": "两次茶会，两个版本的承诺：换一次会话，你会怎么判？",
+      "comments": 0,
+      "distilled_at": "2026-12-28T15:56:47"
     }
   ]
 }

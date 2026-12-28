@@ -97,6 +97,41 @@ python3 -c "import sqlite3; db=sqlite3.connect('/root/.openclaw/memory/main.sqli
 openclaw memory index --force
 ```
 
+### 坑 3：**代理把密钥缓存到进程结束** → 轮换后记忆检索全线失效（2026-12-28 实测）
+
+**症状**：`Embeddings: unavailable` · `嵌入上游异常（HTTP 502）invalid api key` · 索引 140/141
+**真相**：`tools/minimax_embed_proxy.mjs` 原来在**启动时** `const API_KEY = loadApiKey()`
+读一次并永久缓存 → key 在 **12-19** 轮换后，配置是新的、进程还拿着旧的 → 一直报 `invalid api key`。
+**更阴的是** `/health` 仍返回 `{"ok":true}` —— 只验证**进程活着**，不验证**上游还能用** → 监控给假象。
+
+**排查判别式（一句话分清「凭证坏」vs「进程旧」）**：
+> **用配置里的 key 直连上游** → 能成功 = 凭证没问题 = **问题在中间层读的是旧值**。
+> 直连失败才是凭证问题（充值/换 key）。
+
+**修复**：改成每次请求重读（`currentApiKey()`）→ key 轮换自动生效，**不用重启代理**。
+**验收必须测「不重启能不能跟随」**（只测「重启后能用」证明不了修复，旧代码也满足）。
+
+### 坑 4：认证失败被伪装成「额度耗尽」→ 修复方向完全错（2026-12-28 实测）
+
+`quota_preflight.py` 原来把上游 `1004 login fail` 拼成「**额度不足**：{code} {msg}」
+→ 闸门 `_classify_reason` 看到「额度」二字 → 归类 `reason=quota`
+→ **9 天的跳过全被报成「额度耗尽、该充值」**，真实原因是「密钥失效，重启代理」。
+
+→ **认证/密钥类判定必须排在「额度」判定之前**（顺序错了，含「额度」二字的认证错误会被抢走）。
+→ 现在的归类：`auth_failed` / `quota` / `rate_limited` / `upstream_busy` / `unknown`。
+
+### 附带 3：单测里**依赖真实目录的断言不能用固定基准日**（2026-12-28 实测）
+
+`check_pending_aging.py --self-test` 和 `test_pending_aging.py` **各有一份**判据单测，
+都用**硬编码 `2026-11-24`** 去解析**真实日志目录**：
+- 当时日志最新只到 11-24 → `d < 2026-11-24` 恰好成立 → 绿
+- 日志目录随时间前进（12 月起全 >= 12-01）→ 恒假 → **永远红，而判据本身完全正常**
+
+→ 改成锚定目录自身（`datetime.date.today()`）。
+→ 两条教训：**① 依赖真实目录的断言不能用固定基准日** ② **抄版判据会悄悄漂移**
+（TOOLS.md 早就警告过，这次真踩到了 —— 巡检调的是 `test_pending_aging.py`，
+而我只修了 `check_pending_aging.py --self-test`，两边都要修）。
+
 ### 附带：条目写完要在**两种措辞**下都能排进前列
 
 `verify_l1_retrieval.py` 会用「首行关键词」**和**「标题」各查一次，任一命中即通过。

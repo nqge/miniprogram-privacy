@@ -180,16 +180,47 @@ else bad "openclaw-log-cleanup.timer = ${tmr:-missing} - 日志轮转不会自�
 # 背景：MiniMax Token Plan 用量上限触发 429 → agentTurn 型 cron 10-30/10-31/11-01 连挂 3 天。
 #       巡检/备份审计/茶馆抓取都是纯脚本（E8），不该依赖模型额度。
 # 断言的意义：迁走之后**没有 cron 兜底了**，timer 掉线 = 任务静默停摆。
+# ⚠️ 2026-12-28 修正（假 FAIL）：牛哥哥当天指令「健康检查/监控 timer 全关」。
+#   → openclaw-backup-audit / openclaw-teahouse-monitor / openclaw-quick-health
+#     被**故意**停用（openclaw-healthcheck.timer 后来单独恢复了）。
+#   断言还停在 11-02 的「这三个都必须 active」→ 每天报 3 个假 FAIL。
+#
+#   但「故意关」和「静默死掉」必须能区分开，否则真出事时没人知道：
+#   → 停用是**显式声明**的（下面这个清单），声明过的 → 只提示不判 FAIL；
+#     没声明却 inactive → 照旧 FAIL（那才是静默停摆）。
+#   清单放这里而不是从 git 推：牛哥哥的指令是**运行时状态**，会变。
+#
+#   （教训同 E70/E94：判据得跟着**当前真实意图**走，不是跟着写它那天的事实走。）
+DISABLED_BY_OPERATOR=(
+  "openclaw-backup-audit.timer"     # 2026-12-28 牛哥哥「全关」
+  "openclaw-teahouse-monitor.timer" # 2026-12-28 牛哥哥「全关」
+  "openclaw-quick-health.timer"     # 2026-12-28 牛哥哥「全关」
+)
+
+is_operator_disabled() {
+  local u="$1"
+  for d in "${DISABLED_BY_OPERATOR[@]}"; do
+    [ "$u" = "$d" ] && return 0
+  done
+  return 1
+}
+
 for t in openclaw-healthcheck.timer openclaw-backup-audit.timer openclaw-teahouse-monitor.timer; do
   tst=$(systemctl --user is-active "$t" 2>/dev/null)
   if [ "$tst" = "active" ]; then ok "$t = active"
-  else bad "$t = ${tst:-missing} - 该任务已无 cron 兜底，timer 掉了就会静默停摆"; fi
+  elif is_operator_disabled "$t"; then
+    warn "$t = ${tst:-missing} — 已按牛哥哥 12-28 指令停用（有意为之，非故障）"
+  else
+    bad "$t = ${tst:-missing} - 该任务已无 cron 兜底，timer 掉了就会静默停摆"; fi
 done
 
 # 快速健康子集的定时器(30 分钟一次 + 独立告警链路)
 qtmr=$(systemctl --user is-active openclaw-quick-health.timer 2>/dev/null)
 if [ "$qtmr" = "active" ]; then ok "openclaw-quick-health.timer = active(30 分钟巡检）"
-else bad "openclaw-quick-health.timer = ${qtmr:-missing} - 服务故障最长 4 小时才被发现"; fi
+elif is_operator_disabled "openclaw-quick-health.timer"; then
+  warn "openclaw-quick-health.timer = ${qtmr:-missing} — 已按牛哥哥 12-28 指令停用（服务故障将靠每日 07:00 巡检发现）"
+else
+  bad "openclaw-quick-health.timer = ${qtmr:-missing} - 服务故障最长 4 小时才被发现"; fi
 
 # 告警链路的 OnFailure 指令是否**真正生效**(不 grep 文件 -- 注释里也可能有这行字)
 # 2026-10-26 教训:重写 .service 时把指令弄丢了,但注释里还留着 → grep 看着正常,实际静默失效
@@ -1478,16 +1509,43 @@ except Exception:
 #   - provider 名只在「**providers**: ...」那一行里查(它必须等于真实配置)
 #   - 「agent 级目录另有 provider」那一行**允许**出现这些名字(那是有意报告)
 #   - cron/plugin 的已删除名仍然全节查(它们没有任何「有意报告」的场景)
-GONE_PROVIDERS = ('glmcode', 'arkcode', 'kimicode')
 GONE_ENTITIES = ('teahouse-check', 'dream-cycle-v3', 'qqbot', 'ddingtalk')
 
 # 3a) provider: 只看 primary providers 行(检查 1 已比对了声明 vs 真实)
+#
+# ⚠️ 2026-12-28 修正(假 FAIL): GONE_PROVIDERS 原是**硬编码**名单
+#   ('glmcode','arkcode','kimicode') —— 那是 2026-10-27「它们已被删除」时的快照。
+#   但 2026-12-28 的真实配置里 **glmcode / kimicode 又活了**:
+#     models.providers = {minimax, glmcode, kimicode}
+#     agents.defaults.model.fallbacks = [minimax/MiniMax-M3.1-Flash,
+#                                        glmcode/GLM-5.1, kimicode/kimi-for-coding]
+#   session_status 实测: minimax 触发 rate limit 时**确实回落到 kimicode**。
+#   → 判据拿「两个月前的名单」去查「今天的真实配置」= 报假 FAIL。
+#
+#   现在改成**从真实配置推导**:某个 provider 只有在「全局配置里没有、
+#   也不在 fallbacks 里」时才算「已删除」。
+#   （arkcode/qwen 在 agent 级目录里 → 由 3c 的 extra 逻辑处理，不算残留）
+def _live_provider_names():
+    names = set()
+    try:
+        with open(os.path.join(os.path.expanduser('~'), '.openclaw',
+                               'openclaw.json'), encoding='utf-8') as fh:
+            cfg = json.load(fh)
+        names |= set((cfg.get('models', {}).get('providers') or {}).keys())
+        mf = cfg.get('agents', {}).get('defaults', {}).get('model', {})
+        for fb in (mf.get('fallbacks') or []):
+            if isinstance(fb, str) and '/' in fb:
+                names.add(fb.split('/', 1)[0])
+    except Exception:
+        pass
+    return names
+
+_LIVE = _live_provider_names()
 pm = re.search(r'^\*\*providers\*\*: ([^\n]+)$', sec, re.M)
 if pm:
     primary_line = pm.group(1)
-    for gone in GONE_PROVIDERS:
-        if gone in primary_line:
-            problems.append(f"primary providers 里还有已删除的「{gone}」")
+    for gone in sorted(set(re.findall(r'[A-Za-z0-9_-]+', primary_line)) - _LIVE):
+        problems.append(f"primary providers 里还有已删除的「{gone}」")
 
 # 3b) cron/plugin: 全节查
 for gone in GONE_ENTITIES:

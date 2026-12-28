@@ -41,7 +41,7 @@ UNITS = {
         "checks": [],
     },
     "openclaw-quick-health.timer": {
-        "enabled": True,
+        "enabled": False,  # 2026-12-28 牛哥哥指令停用
         "checks": [],
     },
     "openclaw-quick-health.service": {
@@ -62,11 +62,13 @@ UNITS = {
         "checks": [],
     },
     "openclaw-backup-audit.timer": {
-        "enabled": True,
+        # 2026-12-28：牛哥哥指令「健康检查/监控 timer 全关」→ 故意停用。
+        # 标成 disabled 后，漂移检查不再要求它 is-enabled=enabled。
+        "enabled": False,
         "checks": [],
     },
     "openclaw-teahouse-monitor.timer": {
-        "enabled": True,
+        "enabled": False,  # 2026-12-28 牛哥哥指令停用
         "checks": [],
     },
     "openclaw-daily-learning.timer": {
