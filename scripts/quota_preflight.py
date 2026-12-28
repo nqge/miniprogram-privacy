@@ -72,6 +72,36 @@ def _is_quota_signal(raw: str) -> bool:
     return any(m in raw for m in QUOTA_MARKERS)
 
 
+# ⚠️ 2026-12-28 加：MiniMax 认证类错误码 —— **这些不是额度问题**。
+#   1004 = login fail / invalid api key（密钥错、过期、没轮换到位）
+#   2011 / 1001 = 签名或身份校验失败
+#   → 报成「额度不足」会让闸门把它归类成 reason=quota → 误导成「该充值了」。
+AUTH_ERROR_CODES = (1004, 1001, 2011, 1008)
+AUTH_ERROR_MARKERS = ("login fail", "invalid api key", "invalid api",
+                      "api key expired", "authentication", "unauthorized",
+                      "signature error", "签名")
+
+
+def _is_auth_signal(code=None, msg: str = "") -> bool:
+    """判断这是**认证/密钥**问题，而不是额度耗尽。
+
+    为什么要单独判（2026-12-28 实测）：
+    旧代码把上游返回的 `1004 login fail` 直接拼成「额度不足：{code} {msg}」→
+    闸门 `_classify_reason` 看到「额度」二字就归类 reason=quota →
+    **9 天的跳过全部被报告成「额度耗尽，需要充值」**，真实原因是「密钥轮换了，代理没跟上」。
+
+    → 认证问题**重试没用、充值也没用**，得换密钥或重启代理 ——
+      归类错了，修复方向就完全错了。
+    """
+    try:
+        if code is not None and int(code) in AUTH_ERROR_CODES:
+            return True
+    except (TypeError, ValueError):
+        pass
+    low = (msg or "").lower()
+    return any(m in low for m in AUTH_ERROR_MARKERS)
+
+
 def probe_once(tokens: int = 15000, timeout: int = 30):
     """用接近真实负载的请求探额度。
 
@@ -102,6 +132,15 @@ def probe_once(tokens: int = 15000, timeout: int = 30):
             msg = (d.get("base_resp") or {}).get("status_msg", "")
             if code == 0:
                 return True, f"额度可用（~{tokens} token 探测通过，{dt:.2f}s）", dt
+            # ⚠️ 2026-12-28 修正：**认证失败 ≠ 额度耗尽**。
+            #   MiniMax 的 1004 = "login fail / invalid api key" —— 这是**密钥问题**，
+            #   但旧代码一律写成「额度不足：{code} {msg}」→ 闸门 `_classify_reason`
+            #   看到「额度」二字 → 归类 reason=quota → **报告成「该充值了」**。
+            #   → 实测后果：2026-12-19 key 轮换后，daily-learning 连续 9 天
+            #     全部以 reason=quota 跳过，而真实原因是「密钥失效，需要重启代理」。
+            #   → 判别式：**先看是不是认证类错误码**，是就直说「密钥问题」，别伪装成额度。
+            if _is_auth_signal(code, msg):
+                return False, f"密钥无效：{code} {msg}（认证失败，不是额度问题）", dt
             return False, f"额度不足：{code} {msg}", dt
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", "replace")
@@ -118,6 +157,9 @@ def probe_once(tokens: int = 15000, timeout: int = 30):
             return False, f"上游繁忙：HTTP 529（overloaded，瞬时可恢复，非额度问题）{raw[:120]}", dt
         if e.code == 402:
             return False, f"额度不足：HTTP 402 {raw[:120]}", dt
+        # ⚠️ 2026-12-28：HTTP 401/403 也是认证问题，别报成额度。
+        if e.code in (401, 403) or _is_auth_signal(None, raw):
+            return False, f"密钥无效：HTTP {e.code} {raw[:120]}（认证失败，不是额度问题）", dt
         return False, f"探测失败：HTTP {e.code} {raw[:120]}", dt
     except Exception as e:
         return False, f"探测失败：{type(e).__name__} {e}", 0.0

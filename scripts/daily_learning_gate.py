@@ -215,6 +215,14 @@ def _classify_reason(reason: str) -> str:
     → reason 必须**忠实反映预检说了什么**。
     """
     r = (reason or "").lower()
+    # ⚠️ 2026-12-28 加：**认证/密钥问题必须先于「额度」判定**。
+    #   旧顺序下，「额度不足：1004 login fail...」会因含「额度」二字被归成 quota
+    #   → 9 天跳过全被报成「额度耗尽、该充值」，真实原因是密钥失效。
+    #   → 认证问题在文案里已由 quota_preflight 标注为「密钥无效…（认证失败，不是额度问题）」，
+    #     这里按「密钥/认证」特征**优先**命中，避免又被「额度」二字抢走。
+    if "密钥" in r or "认证" in r or "login fail" in r or "invalid api key" in r \
+       or "unauthorized" in r or "authentication" in r:
+        return "auth_failed"
     if "529" in r or "过载" in r or "繁忙" in r or "overload" in r:
         return "upstream_busy"
     if "普通限流" in r or "rate limit" in r or "限流" in r:

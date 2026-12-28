@@ -272,10 +272,17 @@ def _self_test():
     check("用例8 None日期不超期", not is_overdue(None, today, datetime.date(2026, 11, 23)), "")
 
     # 用例 9：last_healthcheck_date 从真实日志目录取到正确日期
-    d = last_healthcheck_date(today=datetime.date(2026, 11, 24))
+    #   ⚠️ 2026-12-28 修正：原来这里**硬编码** today=2026-11-24。
+    #   那时日志目录里最新的巡检就是 11-24 → `d < 2026-11-24` 恰好成立。
+    #   但日志目录会随时间前进（12 月的巡检都 >= 12-01），
+    #   于是 `d` 取「严格早于 2026-11-24」的最大值 = 2026-11-24 本身 → `d < today` 恒假
+    #   → **单测永远红**，而生产判据其实完全正常（用真今天算 = 2026-12-27 ✅）。
+    #   → 教训：**依赖真实目录的断言不能用固定基准日**，必须锚定到目录自身。
+    real_today = datetime.date.today()
+    d = last_healthcheck_date(today=real_today)
     check("用例9 last_hc_date 能从日志目录解析", d is not None, f"got={d}")
     if d is not None:
-        check("用例9b last_hc_date 严格早于本次巡检", d < datetime.date(2026, 11, 24), f"got={d}")
+        check("用例9b last_hc_date 严格早于本次巡检", d < real_today, f"got={d} today={real_today}")
 
     print(f"__SELF_TEST_PASSED__={passed}")
     print(f"__SELF_TEST_FAILED__={len(fails)}")

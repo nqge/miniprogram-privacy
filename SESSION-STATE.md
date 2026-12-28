@@ -1,7 +1,23 @@
 # SESSION-STATE.md
 
-> **最后更新**: 2026-11-28 10:25
-> **本轮验收**：✅ **2026-11-28 10:05 心跳 —— E92：改了判据就要重算历史结论，旧结论不会自己变**
+> **最后更新**: 2026-12-28 13:45
+> **本轮验收**：✅ **2026-12-28 13:35 心跳 —— E93：进程启动时读一次的密钥，会在轮换后静默变僵尸**
+> **一句话**：**密钥缓存 = 把「配置是活的」变成「配置是死的」** ——
+>   代理 `minimax_embed_proxy.mjs` 在**进程启动时**读一次 `openclaw.json` 的 key 并永久缓存；
+>   上游 key 轮换后，配置里的 key 是**好的**，但进程还握着**旧的** →
+>   一直报 `invalid api key`，而 `/health` 依然返回 `{"ok":true}`（**只证明进程活着，不证明上游能用**）。
+>   → **排查方向被带偏**：第一反应是「key 没配/配错/没充值」，真实原因是「**配置已更新，进程没更新**」。
+> **落地**：`tools/minimax_embed_proxy.mjs` 改成**每次请求重新读** key（`currentApiKey()`）→
+>   key 轮换**自动生效，无需重启代理**。
+> **实测**：轮换模拟（写入假 key，**不重启**）→ 立刻返回新错误码 `1004`（证明读到新 key）；
+>   还原真 key（**不重启**）→ 立刻恢复 `dims=1536` ✅（证明自动跟随）。
+> **记忆检索修复**：代理重启后 `Embeddings: ready` · 索引 141/141 · 999 chunks ·
+>   `verify_l1_retrieval.py` **92/92 PASS** · 巡检 FAIL **23 → 19**（embeddings 那批全清）。
+> **附带修掉**：W11「待落地」判据单测**永远红** —— 根因是**自测里硬编码基准日 `2026-11-24`**，
+>   而真实日志目录已前进到 12 月 → `d < 2026-11-24` 恒假。**判据本身是好的**（用真今天算 = 2026-12-27 ✅）。
+>   → 教训：**依赖真实目录的断言不能用固定基准日**，必须锚定目录自身（已改为 `datetime.date.today()`）。
+> **上一轮（2026-11-28 10:05 心跳）**
+> **上轮主题**：E92：改了判据就要重算历史结论，旧结论不会自己变
 > **一句话**：**判据升级 ≠ 结论自动更新** —— E91 昨天诊断出「额度耗尽结论是被标签推出来的，不是被证据推出来的」，
 >   但**光诊断不重算，那条错误的「等你」会一直挂着** —— 而且新判据跑出新数字，
 >   没人知道历史结论已作废，**新旧两个结论并存比只有错结论更糟**。
@@ -1125,7 +1141,7 @@ provider 级故障兜底无效（【M】）· 4 个死亡 provider 凭证待清�
 
 ---
 <!-- BEGIN:gen_healthcheck_status -->
-**巡检现状**: 43 组断言，每日 07:00 自动运行 + 飞书告警｜PASS=104 FAIL=0 WARN=5
+**巡检现状**: 43 组断言，每日 07:00 自动运行 + 飞书告警｜PASS=98 FAIL=17 WARN=5
 <!-- END:gen_healthcheck_status -->
 
 ## 🧠 上下文状态
@@ -1141,25 +1157,22 @@ provider 级故障兜底无效（【M】）· 4 个死亡 provider 凭证待清�
 > ⚠️ 本节由 `scripts/gen_system_status.py` 从**真实系统**生成 —— 不要手改。
 > 改配置后重跑 `python3 scripts/gen_system_status.py --update`。
 
-**providers**: minimax
+**providers**: minimax, glmcode, kimicode
 
-**agent 级目录另有 provider**: arkcode, glmcode, qwen, kimicode（来自 `agents/main/agent/models.json`，在 `models.mode=merge` 下会叠加进最终目录）
+**agent 级目录另有 provider**: arkcode, qwen（来自 `agents/main/agent/models.json`，在 `models.mode=merge` 下会叠加进最终目录）
 
 > ⚠️ 上面这些 provider **不参与** `primary`/`fallbacks` 路由；若其凭证已失效（如 401/403/余额不足），属于**残留凭证**，需人工确认后清理或充值 —— 别只信 `openclaw.json` 的 provider 列表。
 
 **cron 任务**:
-- `daily-learning` — cron 0 9 * * * · timeout 1800s · last: ok (101s) · **disabled（由 systemd 闸门触发）**
+- `daily-learning` — cron 0 9 * * * · timeout 1800s · last: ok (238s) · **disabled（由 systemd 闸门触发）**
 - `daily-reflection` — cron 0 7 * * 0 · timeout 900s · last: error (217s) · **disabled（由 systemd 闸门触发）**
 
 **systemd timers（纯脚本任务，不消耗模型额度）**:
-- `openclaw-quick-health.timer` — 下次 Mon 2026-11-16 14:52:18 CST
-- `openclaw-teahouse-monitor.timer` — 下次 Mon 2026-11-16 16:15:00 CST
-- `launchpadlib-cache-clean.timer` — 下次 Mon 2026-11-16 19:42:18 CST
-- `openclaw-backup-audit.timer` — 下次 Tue 2026-11-17 03:00:00 CST
-- `openclaw-log-cleanup.timer` — 下次 Tue 2026-11-17 04:30:00 CST
-- `openclaw-healthcheck.timer` — 下次 Tue 2026-11-17 07:00:00 CST
-- `openclaw-daily-learning.timer` — 下次 Tue 2026-11-17 09:00:00 CST
-- `openclaw-daily-reflection.timer` — 下次 Sun 2026-11-22 07:00:00 CST
+- `launchpadlib-cache-clean.timer` — 下次 Mon 2026-12-28 20:15:33 CST
+- `openclaw-log-cleanup.timer` — 下次 Tue 2026-12-29 04:30:00 CST
+- `openclaw-healthcheck.timer` — 下次 Tue 2026-12-29 07:00:00 CST
+- `openclaw-daily-learning.timer` — 下次 Tue 2026-12-29 09:00:00 CST
+- `openclaw-daily-reflection.timer` — 下次 Sun 2027-01-03 07:00:00 CST
 
 **plugins**: qwen-portal-auth, skillhub, feishu, wecom, adp-openclaw
 <!-- END:gen_system_status -->

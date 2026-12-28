@@ -47,10 +47,19 @@ function loadApiKey() {
   return null;
 }
 
-const API_KEY = loadApiKey();
-if (!API_KEY) {
-  console.error("[minimax-embed-proxy] FATAL: 找不到 MiniMax API key");
-  process.exit(1);
+// ⚠️ 不要在这里缓存密钥（2026-12-28 修复）
+// 旧代码 `const API_KEY = loadApiKey()` 在**进程启动时**读一次并永久缓存。
+// → 上游 key 轮换后，代理仍握着旧 key → 一直报 "invalid api key"，
+//   而 openclaw.json 里的 key 是**好的** → 排查方向被带偏（2026-12-28 实测）。
+// → 现在改成**每次请求都重新读**，key 轮换自动生效，无需重启代理。
+//   环境变量 MINIMAX_API_KEY 仍然优先（用于临时覆盖/测试）。
+function currentApiKey() {
+  const key = loadApiKey();
+  if (!key) {
+    console.error("[minimax-embed-proxy] FATAL: 找不到 MiniMax API key");
+    process.exit(1);
+  }
+  return key;
 }
 
 function readBody(req) {
@@ -116,7 +125,7 @@ const server = http.createServer(async (req, res) => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${API_KEY}`,
+        Authorization: `Bearer ${currentApiKey()}`,
       },
       body: JSON.stringify({
         model: parsed.model || MINIMAX_MODEL,

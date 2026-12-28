@@ -81,10 +81,18 @@ print("\n【4】坏数据不误报")
 check(not M.is_overdue(None, TODAY, datetime.date(2026, 11, 23)), "item_date=None → 不超期")
 
 print("\n【5】last_healthcheck_date 从真实日志目录解析")
-d = M.last_healthcheck_date(today=TODAY)
+# ⚠️ 2026-12-28 修正：这里原来用硬编码 `today=TODAY`（2026-11-24）去解析**真实日志目录**。
+#   当时日志目录最新只到 11-24 → `d < 2026-11-24` 恰好成立 → 用例绿。
+#   但日志目录会随时间前进（12 月起全部 >= 12-01）→
+#   「严格早于 2026-11-24」的最大值 = 2026-11-24 本身 → `d < TODAY` **恒假**
+#   → 单测永远红，而**判据本身完全正常**（用真今天算 = 2026-12-27 ✅）。
+#   → 教训：**依赖真实目录的断言不能用固定基准日**，必须锚定目录自身。
+#   → 同一个 bug 在 `check_pending_aging.py --self-test` 里也有一份（已同修）。
+REAL_TODAY = datetime.date.today()
+d = M.last_healthcheck_date(today=REAL_TODAY)
 check(d is not None, "能从日志目录解析出日期", f"got={d}")
 if d is not None:
-    check(d < TODAY, "严格早于本次巡检（不含今天）", f"got={d}")
+    check(d < REAL_TODAY, "严格早于本次巡检（不含今天）", f"got={d} today={REAL_TODAY}")
 
 print("\n【6】故障注入 —— 判据装死时用例必须红")
 _orig = M.is_overdue
