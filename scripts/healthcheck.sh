@@ -781,6 +781,34 @@ fi
 # 注意:bad() 已经把 FAIL 计数加过了,这里不能再加一次
 PASS=$((PASS + 1))
 
+# ── E2. 配置哈希基线（2026-12-28 加）─────────────────────────
+#
+# 为什么搬到这里：
+#   这一项原本只在 `scripts/backup_audit.sh` 里查，而那个 timer
+#   **已被牛哥哥 12-28 指令停用** → 巡检每天跑，却**不查配置基线**。
+#   实测后果：基线停留在 **11-02**，而 `openclaw.json` 在 12-19 轮换过密钥、
+#   12-28 13:39 又改过 provider 配置 —— 中间**两个月的配置漂移完全没人发现**。
+#   → 漂移检测不能依赖一个已被关掉的任务。
+#
+# ⚠️ 关键区分：**基线不匹配 ≠ 配置被改坏了**（和 E95 同一个道理）
+#   配置**本来就会合法地变**（换 key、加 provider、改 fallback）。
+#   所以这里只报「基线与现值不一致」，**提示去确认这次改动是否预期**，
+#   判据是「**有人知道**」，不是「配置没变过」。
+#   → 不设成硬 FAIL 的理由：合法改一次配置就会红一天，
+#     而 12-28 已经证明「为了消一个告警就乱改」是反模式。
+BASE="$HOME/.openclaw/.config-baseline.sha256"
+if [ -f "$BASE" ]; then
+  if sha256sum -c "$BASE" >/dev/null 2>&1; then
+    ok "配置基线校验通过(openclaw.json 未被改动)"
+  else
+    warn "配置基线不匹配 — openclaw.json 改过（**若是预期内的改动，请刷新基线**：sha256sum ~/.openclaw/openclaw.json > ~/.openclaw/.config-baseline.sha256）"
+  fi
+else
+  warn "配置基线未建立（sha256sum ~/.openclaw/openclaw.json > ~/.openclaw/.config-baseline.sha256）"
+fi
+# 注意:这里用 warn 而非 bad —— 见上面的「合法改动也会红」说明。
+#      bad() 会把 FAIL 计数加过,这里不再额外加 PASS。
+
 # ── F. 记忆笔记结构 ───────────────────────────────
 echo ""
 echo "【F】记忆笔记结构"
