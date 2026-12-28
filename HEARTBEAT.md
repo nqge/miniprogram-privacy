@@ -25,12 +25,17 @@
 - [ ] 读 `memory/healthcheck-logs/healthcheck-*.txt` 里**最新一份** → 有「【可处理 — 现在就该修】」就修
 - [ ] 有 FAIL 时**必须复跑一次再判断**（E70：FAIL 是快照不是状态）→ `bash scripts/healthcheck.sh`
 - ⚠️ `backup-audit` 日志**不再自动刷新**（timer 已停）→ 只在需要时手动跑 `bash scripts/backup_audit.sh`
+- ⚠️ **巡检里的 FAIL 可能全是假的**（2026-12-28 实测：23 项里 15 项是判据自己过期了）→
+      **先分辨「真故障」和「判据过期」再动手**，别照着假 FAIL 改系统
+      · 判据写死的名单/基准日/状态，会随着现实变化而失效
+      · 修判据时**必须同时加反向保护用例**（真待办仍要被抓到）——见 `scripts/test_v2_pending_scan.py`
 
 ### 2. 茶馆学习 — ⚠️ 已失效（2026-12-28）
 - [~~] 看 `teahouse-raw/teahouse_summary_*.md`（**注意：不在 memory/ 下**）有没有新摘要
 - ⚠️ 抓取由 systemd `openclaw-teahouse-monitor.timer`（每 4 小时）负责，**timer 已停用 → 不会有新摘要**
 - ➡️ 想恢复：`systemctl --user enable --now openclaw-teahouse-monitor.timer`
 - ➡️ 旧摘要仍可读（旧文件保留在 `teahouse-raw/`）
+- ✅ **2026-12-28：队列已清空**（3 条 pending 全部蒸馏 → `memory/teahouse-todo.json` 的 pending 归零）
 
 ### 3. 记忆与上下文
 - [ ] `session_status` 看上下文使用率；>60% → 启动 working-buffer 协议
@@ -58,5 +63,6 @@
 
 ---
 
-_最后更新: 2026-12-28 13:38_
-_版本: 2.2_
+_最后更新: 2026-12-28 16:40_
+_版本: 2.3_
+_变更：巡检 FAIL 可能全是假告警（判据过期）→ 先分辨再动手；茶馆队列已清空_
