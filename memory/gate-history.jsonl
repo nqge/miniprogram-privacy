@@ -60,3 +60,6 @@
 {"ts": "2026-12-30T01:01:06Z", "ts_end": "2026-12-30T01:01:06Z", "job": "daily-learning", "result": "skipped", "reason": "quota"}
 {"ts": "2026-12-30T01:34:03Z", "ts_end": "2026-12-30T01:34:03Z", "job": "daily-learning", "result": "ok", "reason": "gate_passed", "check_only": true}
 {"ts": "2026-12-30T01:41:10Z", "ts_end": "2026-12-30T01:41:10Z", "job": "daily-learning", "result": "ok", "reason": "gate_passed", "check_only": true}
+{"ts": "2026-12-30T02:44:05Z", "ts_end": "2026-12-30T02:44:05Z", "job": "daily-learning", "result": "ok", "reason": "gate_passed", "check_only": true}
+{"ts": "2026-12-30T02:44:45Z", "ts_end": "2026-12-30T02:44:45Z", "job": "daily-learning", "result": "triggered", "rc": 0}
+{"ts": "2026-12-30T03:05:35Z", "ts_end": "2026-12-30T03:05:35Z", "job": "daily-learning", "result": "triggered", "rc": 0}

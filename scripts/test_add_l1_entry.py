@@ -105,6 +105,77 @@ def test_body_strips_all_kw_lines():
 
 
 # ─────────────────────────────────────────────────────────────
+# 缺陷 B2：**手写形式**（无粗体）的「本条讲」行也必须剥掉
+#   2026-12-30 实测（E96 连带发现）：
+#     独立文件里作者可能写 `> 本条讲：xxx`（**不加粗体**）
+#     → 旧正则只认粗体 → 这行残留进 body → 主库出现**两行**「本条讲」
+#   → 单测必须锁住两种形式，且关键词优先取粗体形式。
+# ─────────────────────────────────────────────────────────────
+def test_body_strips_plain_kw_line():
+    text = (
+        "### E99：测试标题\n"
+        "\n"
+        "> 本条讲：**粗体关键词**\n"
+        "\n"
+        "> 本条讲：手写关键词（无粗体）\n"
+        "\n"
+        "## 场景\n"
+        "正文内容。\n"
+    )
+    body, kw = mod.peel_body(text, "E99")
+    check(
+        "缺陷B2：手写形式的「本条讲」行也被剥掉",
+        "本条讲" not in body,
+        f"body 里仍残留手写形式的「本条讲」: {body!r}",
+    )
+    check(
+        "缺陷B2：关键词优先取粗体形式",
+        kw == "粗体关键词",
+        f"kw={kw!r}",
+    )
+    check(
+        "缺陷B2：正文没丢",
+        "正文内容" in body,
+        f"body 丢了正文: {body!r}",
+    )
+
+
+def test_body_strips_plain_only():
+    """只有手写形式时，也要能剥掉并取到关键词。"""
+    text = (
+        "### E99：测试标题\n"
+        "\n"
+        "> 本条讲：只有手写形式\n"
+        "\n"
+        "## 场景\n"
+        "正文内容。\n"
+    )
+    body, kw = mod.peel_body(text, "E99")
+    check(
+        "缺陷B2b：只有手写形式时也能剥掉",
+        "本条讲" not in body,
+        f"body 里仍残留: {body!r}",
+    )
+    check(
+        "缺陷B2b：只有手写形式时也能取到关键词",
+        kw == "只有手写形式",
+        f"kw={kw!r}",
+    )
+
+
+def test_build_block_strips_plain_kw_line():
+    """兜底剥离路径也必须认手写形式（否则主库仍会两行）。"""
+    body = "> 本条讲：手写残留\n\n## 场景\n正文。"
+    block = mod.build_block("E99", "测试标题", body)
+    n = len(re.findall(r"^> 本条讲：", block, flags=re.M))
+    check(
+        "缺陷B2c：build_block 兜底剥掉手写形式（主库恰好一行）",
+        n == 1,
+        f"主库「本条讲」行数={n}",
+    )
+
+
+# ─────────────────────────────────────────────────────────────
 # 缺陷 A：主库条目只能有**一行**「本条讲」
 # ─────────────────────────────────────────────────────────────
 def test_main_lib_block_single_kw_line():
@@ -379,6 +450,9 @@ def main():
     print(" add_l1_entry.py 单测（E61）")
     print("=" * 60)
     test_body_strips_all_kw_lines()
+    test_body_strips_plain_kw_line()
+    test_body_strips_plain_only()
+    test_build_block_strips_plain_kw_line()
     test_main_lib_block_single_kw_line()
     test_main_lib_block_no_body_kw_line()
     test_main_lib_block_idempotent()

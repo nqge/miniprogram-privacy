@@ -68,9 +68,21 @@ def peel_body(text: str, eid: str) -> tuple[str, str | None]:
     # 1) 剥标题行（容忍中间任意空白）
     body = re.sub(rf"^###\s*{re.escape(eid)}[：:].*$\n+", "", text, flags=re.M)
     # 2) 剥**所有**「本条讲」行（含空行），但记住第一行内容
-    found = re.findall(r"^>\s*本条讲：\*\*(.+?)\*\*\s*$", body, flags=re.M)
+    #
+    # ⚠️ 2026-12-30 修正（E97 连带发现）：**只认粗体形式**会漏掉手写形式。
+    #   实测：独立文件里作者可能写 `> 本条讲：xxx`（**不加粗体**）
+    #   → 旧正则 `^>\s*本条讲：\*\*(.+?)\*\*\s*$` 匹配不到 → 这行**残留进 body**
+    #   → 再叠加 build_block 的无条件注入 → 主库出现**两行**「本条讲」。
+    #   （E96 实测踩到：独立文件首行是粗体形式、第二行是手写形式 → 主库两行）
+    #   → 修法：**剥**要同时覆盖两种形式；**取关键词**优先粗体（作者刻意标记的），
+    #     没有粗体才退到手写形式。
+    found_bold = re.findall(r"^>\s*本条讲：\*\*(.+?)\*\*\s*$", body, flags=re.M)
+    found_plain = re.findall(r"^>\s*本条讲：(?!\*\*)(.+?)\s*$", body, flags=re.M)
+    # 剥两种形式（粗体形式要先剥，否则手写形式的行尾会被粗体正则吃掉一部分）
     body = re.sub(r"^>\s*本条讲：\*\*.*?\*\*\s*$\n*", "", body, flags=re.M)
-    kw = found[0].strip() if found else None
+    body = re.sub(r"^>\s*本条讲：(?!\*\*).*?\s*$\n*", "", body, flags=re.M)
+    kw = (found_bold[0].strip() if found_bold else
+          (found_plain[0].strip() if found_plain else None))
     return body.strip(), kw
 
 
@@ -89,8 +101,13 @@ def build_block(eid: str, title: str, entry_body: str | None,
     heading = f"### {eid}：{title}"
     body = (entry_body or "").strip()
     # 兜底：剥掉 body 里可能残留的「本条讲」行
+    # ⚠️ 2026-12-30：同 peel_body —— **粗体形式与手写形式都要剥**
+    #   （E96 实测：手写形式残留 → 主库两行「本条讲」）
     found = re.findall(r"^>\s*本条讲：\*\*(.+?)\*\*\s*$", body, flags=re.M)
-    body = re.sub(r"^>\s*本条讲：\*\*.*?\*\*\s*$\n*", "", body, flags=re.M).strip()
+    if not found:
+        found = re.findall(r"^>\s*本条讲：(?!\*\*)(.+?)\s*$", body, flags=re.M)
+    body = re.sub(r"^>\s*本条讲：\*\*.*?\*\*\s*$\n*", "", body, flags=re.M)
+    body = re.sub(r"^>\s*本条讲：(?!\*\*).*?\s*$\n*", "", body, flags=re.M).strip()
     kw = (keyword or "").strip() or (found[0].strip() if found else "") or title.strip()
     body = f"> 本条讲：**{kw}**\n\n{body}" if body else f"> 本条讲：**{kw}**"
     return f"{heading}\n\n{body}\n"
