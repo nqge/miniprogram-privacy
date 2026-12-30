@@ -1397,7 +1397,7 @@ provider 级故障兜底无效（【M】）· 4 个死亡 provider 凭证待清�
 
 ---
 <!-- BEGIN:gen_healthcheck_status -->
-**巡检现状**: 45 组断言，每日 07:00 自动运行 + 飞书告警｜PASS=108 FAIL=2 WARN=6
+**巡检现状**: 46 组断言，每日 07:00 自动运行 + 飞书告警｜PASS=110 FAIL=2 WARN=6
 <!-- END:gen_healthcheck_status -->
 
 ## 🧠 上下文状态

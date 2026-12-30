@@ -3002,6 +3002,34 @@ else
 fi
 PASS=$((PASS + 1))
 
+echo "【W15】诊断型记录(check_only)不切断连续段单测(2026-12-30 加:E98 读端过滤)"
+
+# 2026-12-30 新增（E98 落地）：
+#   E98 的现场：闸门 `--check` 模式（只探额度、不触发任务）**照样写正式历史**
+#   `result=ok reason=gate_passed check_only=true` → 这行与「真通过」同形
+#   → 读取方丢掉了 `check_only` 标记 → **一条诊断记录把整段连续中断切断**
+#   → 30 天枯竭被洗成 2 天 + 「现已恢复」→ 「该充值」从来没被说出口
+#
+#   修法（选**读端过滤**而非「让 --check 不写历史」）：
+#     读端过滤对**存量文件同样有效**（旧行也带 check_only）；
+#     改写端会改变历史数据的形状，存量旧行仍需过滤 → 两头都要做，不如只做读端。
+#
+#   → collect_history 带上 check_only → judge 里把它**透明化**
+#     （既不计入 skipped，也不打断 streak，也不算「恢复」）
+#
+#   单测双向防护（test_e98_check_only.py）：
+#     真阳性：夹一条诊断型 ok → 连续段长度不变，仍报 FAIL
+#     反向保护：**真** ok（非诊断）→ **必须**切断连续段（否则判据被改弱）
+w15_unit_out=$(python3 scripts/test_e98_check_only.py 2>&1)
+if [ $? -eq 0 ]; then
+  w15_unit_cases=$(printf '%s' "$w15_unit_out" | grep -oP '__SELF_TEST_PASSED__=\K[0-9]+')
+  ok "【W15】诊断型记录不切断连续段单测通过（${w15_unit_cases} 个用例，含真阳性与反向保护）"
+else
+  bad "【W15】诊断型记录不切断连续段单测失败 -- 手动探测行可能又洗掉了连续中断计数，真·持续枯竭会被误报成「已恢复」"
+  printf '%s\n' "$w15_unit_out" | sed 's/^/    /'
+fi
+PASS=$((PASS + 1))
+
 echo "【U】cron 实测耗时 vs 超时余量(防明天早上撞超时)"
 
 # 2026-10-27 07:10 补:

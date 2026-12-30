@@ -225,7 +225,7 @@ def collect_logs(log_dir: Path = LOG_DIR, names=GATE_NAMES, limit: int = MAX_LOG
         res = parse_result(text)
         if res is None:
             continue
-        out.append((gate, _norm_ts(m.group(1)), res, parse_reason(text)))
+        out.append((gate, _norm_ts(m.group(1)), res, parse_reason(text), False))
     out.sort(key=lambda x: x[1])  # 按时间升序（已归一化，可字典序比较）
     return out[-limit:]
 
@@ -240,7 +240,18 @@ def collect_history(path: Path = None, limit: int = 200):
 
     → 闸门另存一份精简的结构化记录（日期 + result + reason），可进 git。
 
-    返回 [(闸门名, ts字符串, result, reason), ...]，按时间升序。
+    返回 [(闸门名, ts字符串, result, reason, check_only), ...]，按时间升序。
+
+    ⚠️ 2026-12-30 修正（E98）：**带上 `check_only` 标记**。
+      闸门的 `--check` 模式（只跑额度预检、不触发任务）**照样往正式历史写一行**
+      `result=ok reason=gate_passed`，并带 `check_only: true`。
+      → 这行与「真通过」**同形**，而旧版读取方只取 (名称,时间,结果,原因)
+        → **`check_only` 被丢掉** → 手动探测行成了替罪羊：
+        **一条诊断记录把整段连续中断切断**，30 天的枯竭被洗成 2 天 + 「现已恢复」。
+      → 实测：历史里所有 `ok` **全是 `check_only=True`**，从来没一次是真通过。
+      → 现在把标记带出来，让 `judge()` 能把「诊断型 ok」排除在「恢复」判定之外。
+      （另一条修法是让 `--check` 根本不写正式历史 —— 但那会**改变历史数据的形状**，
+        存量文件里的旧行仍带 check_only；**读端过滤对存量同样有效**，更稳。）
     """
     if path is None:
         path = Path("/root/.openclaw/workspace/memory/gate-history.jsonl")
@@ -263,7 +274,8 @@ def collect_history(path: Path = None, limit: int = 200):
                 continue
             # 闸门名统一成 daily-learning-gate / daily-reflection-gate
             gate = job if job.endswith("-gate") else f"{job}-gate"
-            out.append((gate, _norm_ts(ts), res, r.get("reason") or ""))
+            out.append((gate, _norm_ts(ts), res, r.get("reason") or "",
+                        bool(r.get("check_only"))))
     except Exception:
         return out
     out.sort(key=lambda x: x[1])
@@ -281,11 +293,25 @@ def judge(logs):
     detail = {}
 
     # 按闸门名字分别统计「最近一段连续跳过」
+    #
+    # ⚠️ 2026-12-30 修正（E98）：**诊断型记录要「透明」**。
+    #   闸门的 `--check` 模式（只探额度、不触发任务）也会往正式历史写一行
+    #   `result=ok reason=gate_passed check_only=true`。
+    #   → 它**既不是一次跳过，也不是一次真通过** → 它不该**切断**连续跳过。
+    #   → 旧版把它当普通 `ok` 处理 → **一条手动探测行就把整段连续中断切断**
+    #     → 30 天的枯竭被洗成 2 天 + 「现已恢复」（实测：历史里所有 `ok`
+    #        全是 `check_only=True`，从来没一次是真通过）。
+    #   → 修法：**check_only 的行在连续段统计里直接跳过**（transparent）——
+    #     既不计入 skipped，也不打断 streak，也不算「恢复」。
+    #
+    #   注：判据的**其它**用途（比如「最近一次运行的结果」）仍然看这些行，
+    #     因为它们确实发生过 —— 只是它们**不构成「闸门让任务跑起来了」的证据**。
     by_name: dict[str, list] = {}
     for row in logs:
         name, ts, res = row[0], row[1], row[2]
         reason = row[3] if len(row) > 3 else None
-        by_name.setdefault(name, []).append((ts, res, reason))
+        check_only = bool(row[4]) if len(row) > 4 else False
+        by_name.setdefault(name, []).append((ts, res, reason, check_only))
 
     for name, rows in sorted(by_name.items()):
         # ⚠️ 2026-11-17 修正：**同一次闸门决策可能留下两条记录**
@@ -295,7 +321,7 @@ def judge(logs):
         #   → 判据层也要能读**历史遗留**的旧记录：
         #     把 `blocked` 归一化成 `skipped`（两者都表示「闸门没让 agentTurn 跑」）。
         #     闸门侧已改成「一次决策一条记录」，但旧历史还在，归一化让两者都算对。
-        # rows 里每条是 (ts, res, reason)
+        # rows 里每条是 (ts, res, reason, check_only)
         #
         # 归一化 + **去重**：
         #   旧版闸门一次失败写两条（同时间戳）：
@@ -306,7 +332,7 @@ def judge(logs):
         #   比 blocked 的原始预检文本干净 —— 原始文本会污染措辞）。
         _by_ts: dict = {}
         _order: list = []
-        for (ts, res, reason) in rows:
+        for (ts, res, reason, check_only) in rows:
             if res == "blocked":
                 res = "skipped"
                 # 旧版 blocked 记录里的 reason 是**原始预检结论文本**
@@ -315,18 +341,23 @@ def judge(logs):
                 reason = _classify_reason_text(reason)
             if ts in _by_ts:
                 # 同时间戳已有一条 → 合并（保留有 reason 的那条）
-                prev_res, prev_reason = _by_ts[ts]
+                prev_res, prev_reason, prev_co = _by_ts[ts]
                 if not prev_reason and reason:
-                    _by_ts[ts] = (res, reason)
+                    _by_ts[ts] = (res, reason, prev_co or check_only)
                 continue
-            _by_ts[ts] = (res, reason)
+            _by_ts[ts] = (res, reason, check_only)
             _order.append(ts)
-        rows = [(ts, _by_ts[ts][0], _by_ts[ts][1]) for ts in _order]
+        rows = [(ts, _by_ts[ts][0], _by_ts[ts][1], _by_ts[ts][2]) for ts in _order]
+
+        # ⚠️ 2026-12-30（E98）：**诊断型记录（check_only）在连续段统计里透明**。
+        #   它既不是一次跳过，也不是一次真通过 → 既不计入 streak，也不打断 streak。
+        #   （否则一条手动探测行就把整段连续中断切断 —— 30 天枯竭被洗成 2 天。）
+        streak_rows = [r for r in rows if not r[3]]
 
         # 从最新往回数连续 skipped（**当前**还在跳的这段）
         consecutive = 0
         reasons: list[str] = []
-        for _ts, res, reason in reversed(rows):
+        for _ts, res, reason, _co in reversed(streak_rows):
             if res == "skipped":
                 consecutive += 1
                 if reason:
@@ -350,7 +381,9 @@ def judge(logs):
         best_streak = 0          # 窗口内最近的一段连续跳过长度
         best_end_idx = -1        # 那段的结束下标（最新那条在最后）
         cur = 0
-        for i, (_ts, res, _r) in enumerate(rows):
+        # ⚠️ E98：在 **streak_rows**（已剔除诊断型行）上找连续段，
+        #   否则一条 `check_only` 的 ok 会把整段连续中断切断。
+        for i, (_ts, res, _r, _co) in enumerate(streak_rows):
             if res == "skipped":
                 cur += 1
             else:
@@ -361,7 +394,7 @@ def judge(logs):
         # 该段里的原因
         streak_reasons: list[str] = []
         if best_streak > 0:
-            for (_ts, res, reason) in rows[best_end_idx - best_streak + 1: best_end_idx + 1]:
+            for (_ts, res, reason, _co) in streak_rows[best_end_idx - best_streak + 1: best_end_idx + 1]:
                 if res == "skipped" and reason:
                     streak_reasons.append(reason)
         recovered = best_streak >= FAIL_CONSECUTIVE and consecutive < FAIL_CONSECUTIVE
@@ -376,7 +409,7 @@ def judge(logs):
         streak_start_ts = None
         streak_end_ts = None
         if best_streak > 0 and best_end_idx >= 0:
-            seg = rows[best_end_idx - best_streak + 1: best_end_idx + 1]
+            seg = streak_rows[best_end_idx - best_streak + 1: best_end_idx + 1]
             streak_start_ts = seg[0][0]
             streak_end_ts = seg[-1][0]
             e0 = _ts_to_epoch(streak_start_ts)
@@ -406,7 +439,7 @@ def judge(logs):
             "n_logs": len(rows),
             "consecutive_skipped": consecutive,
             "best_streak": best_streak,
-            "best_streak_end_ts": rows[best_end_idx][0] if best_end_idx >= 0 else None,
+            "best_streak_end_ts": streak_rows[best_end_idx][0] if best_end_idx >= 0 else None,
             "best_streak_start_ts": streak_start_ts,
             "streak_span_days": streak_span_days,
             "streak_span_hours": round(streak_span_hours, 2),
@@ -416,6 +449,8 @@ def judge(logs):
             "recovered": recovered,
             "last_result": rows[-1][1],
             "last_ts": rows[-1][0],
+            # 最近一条**真**（非诊断）运行的结果 —— 诊断型 ok 不构成「跑起来了」的证据
+            "last_real_result": (streak_rows[-1][1] if streak_rows else None),
             "reasons": sorted(set(reasons)),
             "streak_reasons": sorted(set(streak_reasons)),
         }
@@ -719,13 +754,16 @@ def merge_sources(logs, hist):
     for row in list(logs) + list(hist):
         key = (row[0], row[1])
         reason = row[3] if len(row) > 3 else None
+        # ⚠️ E98：`check_only` 必须**穿过合并**传下去，
+        #   否则合并阶段就把「这是诊断型记录」这个信息弄丢了。
+        check_only = bool(row[4]) if len(row) > 4 else False
         if key in _by_key:
             prev = _by_key[key]
             # 优先保留「有 reason 且 reason 不是原始预检文本」的那条
             if not prev[3] and reason:
-                _by_key[key] = (prev[0], prev[1], prev[2], reason)
+                _by_key[key] = (prev[0], prev[1], prev[2], reason, prev[4] or check_only)
             continue
-        _by_key[key] = (row[0], row[1], row[2], reason)
+        _by_key[key] = (row[0], row[1], row[2], reason, check_only)
         _order.append(key)
     merged = [_by_key[k] for k in _order]
 
@@ -741,6 +779,7 @@ def merge_sources(logs, hist):
     _merged2: list = []
     for row in merged:
         g, ts, res, reason = row[0], row[1], row[2], (row[3] if len(row) > 3 else None)
+        check_only = bool(row[4]) if len(row) > 4 else False
         folded = False
         for i, prev in enumerate(_merged2):
             if prev[0] != g or prev[2] != res:
@@ -756,13 +795,14 @@ def merge_sources(logs, hist):
             if a is None or b is None:
                 continue
             if abs(b - a) <= _DEDUP_WINDOW_SEC:
-                # 合并：保留 reason 更干净的那条
+                # 合并：保留 reason 更干净的那条（check_only 一并传下去）
                 if not prev[3] and reason:
-                    _merged2[i] = (g, prev[1], prev[2], reason)
+                    _merged2[i] = (g, prev[1], prev[2], reason,
+                                   prev[4] if len(prev) > 4 else False)
                 folded = True
                 break
         if not folded:
-            _merged2.append((g, ts, res, reason))
+            _merged2.append((g, ts, res, reason, check_only))
     merged = _merged2
     # ⚠️ 排序必须用**归一化后**的 ts —— 两个数据源原本格式不同，
     #    直接字符串排序会交错错位（见 _norm_ts 的注释）。
