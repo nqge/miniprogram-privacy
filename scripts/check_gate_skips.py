@@ -135,13 +135,41 @@ def _ts_to_epoch(ts: str):
     """把归一化后的 ts（YYYY-MM-DD-HHMMSS）转成 epoch 秒；失败返回 None。
 
     用于跨源去重时比较「两条记录是不是同一次决策」。
+
+    ⚠️ 2026-12-30 修正（E98 连带发现）：**尾部带 Z 的时间戳必须容忍**。
+      真实历史里的 ts 是 UTC 带 Z（`2026-11-29T01:00:37Z`，E85 统一过基准），
+      经 `_norm_ts` 归一后变成 `2026-11-29-010037Z` → **长度 18**。
+      而旧代码硬性要求 `len(t) != 17 → return None`
+      → **每一个时间戳都返回 None** → 跨度恒为 0.0 小时 / 0 个自然日
+      → **E78 的跨度闸门从 11-24（E85 改 UTC 基准）起就完全失效**：
+        30 天的中断被报成「跨度仅 0.0 小时 → 一次事故的重试」
+      → 真·持续枯竭被降级成 WARN，**永远不占额度告警名额**。
+      → 修法：容忍尾部 Z（长度 17 或 18 都接受），再按固定格式解析。
     """
     t = (ts or "").strip()
-    if len(t) != 17:      # len("2026-11-16-090000")
+    # len("2026-11-16-090000") = 17；带 Z 的 = 18
+    if len(t) not in (17, 18):
+        return None
+    # ⚠️ 2026-12-30 修正（E98 连带发现 2）：**带 Z 的是 UTC，不带的是本地**。
+    #   两个数据源的时区基准**不一样**：
+    #     · `memory/gate-history.jsonl` 的 ts → **UTC 带 Z**（E85 统一过基准）
+    #     · 闸门日志文件名 `...-YYYY-MM-DD-HHMMSS` → **本地 CST**（进程启动时刻）
+    #   旧代码把 Z 剥掉后按**朴素本地时间**解析 → UTC 的那个被**平移了 8 小时**
+    #   → 同一次决策的两条记录相差 **28766 秒**（真实只差 34 秒）
+    #   → 下面的「跨源 5 分钟去重」**永远不触发** → 一次决策被数成两次
+    #   → 连续跳过的次数被**虚高**（今天实测：报 38 次，真实 30 次）
+    #   → 修法：**带 Z 按 UTC 解析，不带 Z 按本地解析**，两个基准各归各的。
+    import datetime
+    is_utc = t.endswith("Z")
+    if is_utc:
+        t = t[:-1]
+    if len(t) != 17:
         return None
     try:
-        import datetime
-        return datetime.datetime.strptime(t, "%Y-%m-%d-%H%M%S").timestamp()
+        dt = datetime.datetime.strptime(t, "%Y-%m-%d-%H%M%S")
+        if is_utc:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
     except Exception:
         return None
 
@@ -660,15 +688,26 @@ def self_test() -> int:
     return 0
 
 
-if __name__ == "__main__":
-    if "--self-test" in sys.argv:
-        raise SystemExit(self_test())
-    logs = collect_logs()
-    # 合并**持久化历史**（memory/gate-history.jsonl）：
-    #   日志目录在 .gitignore 里 + 只留 30 天 → 机器重建/清理会丢历史，
-    #   而「连续 3 次跳过」= 3 天，丢一次就再也攒不出来。
-    #   → 两个来源**合并去重**（按 闸门名+ts+result）后一起判。
-    hist = collect_history()
+def merge_sources(logs, hist):
+    """合并两个数据源（闸门日志 + 持久化历史），去重并按 epoch 排序。
+
+    ## 为什么要有这个函数（E98 连带发现 3）
+
+    合并逻辑原本**内联在 `main()` 里** → 单测想验证它只能**复刻一份**，
+    而 E11 的教训就是「**抄一份判据 = 两份判据悄悄漂移**」：
+    实测复刻出来的测试，**把真身改回字符串排序后依然全绿** → 那个测试等于没测。
+    → 抽成独立函数，让单测能**直接调真身**。
+
+    ## 三层去重 / 排序
+
+    1. **同源同 ts 去重**：key = (闸门名, 归一化 ts)，**不带 result**
+       （旧版闸门一次失败写 blocked + skipped 两条）→ 一次决策只算一次
+    2. **跨源去重**：同一闸门、同一「未放行」结果、且相隔 < 5 分钟 → 同一次决策
+       （旧历史用「写入时刻」，日志文件名用「启动时刻」，预检跑 ~80s → 差 ~80 秒）
+    3. **排序**：**按 epoch**，不能按字符串
+       （两个源的 ts 归一后字面格式仍不同：本地 `...-070032` vs UTC `...-230040Z`
+        → 字符串排序会把两者当两套日历交错排 → 连续段首末颠倒 → 跨度恒 0.0 小时）
+    """
     # 去重 key = (闸门名, 归一化后的 ts)
     # ⚠️ **不带 result** —— 同一个决策可能在两个源里各留一条
     #   （旧版闸门一次失败写 blocked + skipped 两条）。
@@ -727,7 +766,30 @@ if __name__ == "__main__":
     merged = _merged2
     # ⚠️ 排序必须用**归一化后**的 ts —— 两个数据源原本格式不同，
     #    直接字符串排序会交错错位（见 _norm_ts 的注释）。
-    merged.sort(key=lambda x: x[1])
+    #
+    # ⚠️ 2026-12-30 修正（E98 连带发现 3）：**排序要按 epoch，不是按字符串**。
+    #   两个源的 ts 归一后仍**字面格式不同**：
+    #     · 闸门日志文件名 → `2026-12-27-070032`（本地 CST，无 Z）
+    #     · 历史文件       → `2026-12-26-230040Z`（UTC，带 Z）
+    #   → 字符串排序把「本地格式」和「UTC 格式」**当成两套日历**交错排
+    #     （`...-070032` 排在 `...-230039Z` 前面，因为 '0' < '2'）
+    #   → 连续段的首末**顺序颠倒** → `e1 >= e0` 不成立 → 跨度恒为 0.0 小时
+    #   → 又一次「跨度闸门被架空」→ 真·持续枯竭继续被降级成 WARN。
+    #   → 修法：**按 epoch 排序**（epoch 已经正确区分了 UTC 与本地两个基准）。
+    merged.sort(key=lambda x: (_ts_to_epoch(x[1]) is None, _ts_to_epoch(x[1]) or 0))
+    return merged
+
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        raise SystemExit(self_test())
+    logs = collect_logs()
+    # 合并**持久化历史**（memory/gate-history.jsonl）：
+    #   日志目录在 .gitignore 里 + 只留 30 天 → 机器重建/清理会丢历史，
+    #   而「连续 3 次跳过」= 3 天，丢一次就再也攒不出来。
+    #   → 两个来源**合并去重**（按 闸门名+ts+result）后一起判。
+    hist = collect_history()
+    merged = merge_sources(logs, hist)
 
     problems, warns, detail = judge(merged)
     for p in problems:
