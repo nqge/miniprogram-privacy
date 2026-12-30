@@ -259,13 +259,44 @@ def run_gate():
         log("✅ 额度预检通过 → 放行")
         return True, "额度充足"
     # 闸门拦下了 → 把预检的结论抓出来，用于日志和 run summary
+    #
+    # ⚠️ 2026-12-30 修正（E96）：**只抓「结论」行会丢掉判别信息**。
+    #   实测复现：预检失败时，结论行和细节行是两行：
+    #     细节行：❌ 探测失败：HTTP 500 upstream internal error   ← **真正的信息在这**
+    #     结论行：❌ 结论：**先别跑** —— 额度不够，跑也是白烧        ← **所有失败模式都一样**
+    #   而预检的 `else` 兜底分支（line 346）对**任何未识别的失败**
+    #   （500 / 超时 / DNS / 502）都打印**和真额度一模一样的结论文案**。
+    #   → 闸门只抓结论行 → `_classify_reason` 看到「额度」二字 → reason=quota
+    #   → 巡检报「该充值了」，而真实原因是「上游 500，重试就好」→ **修复方向完全错**
+    #   （与 12-28 修的 auth 问题是同一族：**分类必须看判别信息，不能看兜底文案**）
+    #
+    # → 修法：**同时抓「细节行」和「结论行」**，但**分类只用细节行**
+    #   （细节行才含「HTTP 500」「login fail」「HTTP 429」「上游繁忙」等判别特征；
+    #    结论行是**给人看的措辞**，对所有失败模式都一样 → 不能参与分类，详见下方注释）
     concl = ""
+    detail = ""
     for line in out.splitlines():
-        if "结论" in line:
-            concl = line.strip().lstrip("❌✅ ").strip()
-            break
-    reason = concl or "额度不足"
-    log(f"🚫 额度预检未通过 → 闸门关闭（{reason}）")
+        s = line.strip()
+        # 细节行：带 ❌/⚠️ 且**不含**「结论」/「建议」的那一行
+        if not detail and ("❌" in s or "⚠️" in s) and "结论" not in s and "建议" not in s:
+            detail = s.lstrip("❌✅⚠️ ").strip()
+        if "结论" in s and not concl:
+            concl = s.lstrip("❌✅ ").strip()
+    # 分类依据 = **细节行优先**；没有细节行才退回结论行。
+    #
+    # ⚠️ 为什么不能把两行合起来分类（2026-12-30 实测踩到）：
+    #   预检的结论行里**所有失败模式都带「额度不够」**（else 兜底分支就是这么写的），
+    #   → 合并后 "额度" 特征**永远命中** → 500/超时/DNS 又被打回 quota。
+    #   实测对比（同一份预检输出）：
+    #     合并分类：500→quota ❌ / 超时→quota ❌ / 密钥→auth_failed ✅
+    #     仅细节行：500→unknown ✅ / 超时→unknown ✅ / 密钥→auth_failed ✅
+    #   → **细节行才是判别信息；结论行只是给人看的措辞（对所有原因都一样）。**
+    basis = detail or concl or "额度不足（未捕获到细节）"
+    reason = _classify_reason(basis)
+    log(f"🚫 额度预检未通过 → 闸门关闭（{basis}）")
+    log(f"   判别依据：{basis}")
+    if detail:
+        log(f"   细节行已捕获 → reason 分类可信")
     # ⚠️ 2026-11-17 修正：**这里不写历史记录**。
     #   原先这里 record("blocked", reason) + 调用方 record("skipped", ...)
     #   → **一次闸门决策写了两条记录**（同一时间戳）。

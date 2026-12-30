@@ -645,6 +645,49 @@ while IFS= read -r line; do
   esac
 done <<< "$quota_report"
 
+# ── P2b. 额度窗口状态（E96：把「猜额度」变成「读额度」）─────────────
+# 2026-12-30 新增（E96）：
+#
+#   在此之前，系统判断「额度够不够」**只有一个手段**：发一个 15000 token 的探测请求，
+#   看它通不通。这有两个硬伤：
+#     ① **探针本身要烧额度** —— 观测额度以消耗额度为代价
+#     ② **它只能回答「此刻通不通」，回答不了「为什么」**：
+#        是 5 小时窗口满了？周窗口满了？密钥失效？上游 529？
+#        → 三种情况的处置**完全相反**（等重置 / 等周 / 换密钥 / 等上游）
+#
+#   2026-12-30 找到了 MiniMax 官方的额度查询接口（只读，不消耗额度）：
+#     GET https://api.minimax.cn/backend/account/token_plan/remains_percent
+#   返回里有 **5 小时滚动窗口** 和 **周窗口** 的用量与状态
+#   （current_interval_status / current_weekly_status：1=正常 2=已用尽 3=无限制）。
+#
+#   → 这一组让「额度」从一个**猜的状态**变成**可读的数字**。
+#
+#   **为什么这直接解开了 09:00 闸门的谜**（2026-12-30 实测）：
+#     闸门在 09:00 **连续 32 天**报 reason=quota，但同一探测在 08:20/09:26/09:31 都是通的。
+#     → 查出来：额度池是 **5 小时滚动窗口（05:00→10:00）**，
+#       09:00 正落在这个窗口里，而这是本机活动（心跳 + 巡检的 29 次检索）堆积的窗口
+#       → 到 09:00 该窗口可能已被打满 → 探针被拒 → 判定「额度不足」→ 跳过
+#       → **10:00 窗口一重置额度立刻恢复**（实测 09:31 当前窗口仅用 6%）
+#     → **不是密钥坏了，也不是探针错了，而是任务被排在最容易撞满的窗口里。**
+#
+#   判据真身: scripts/check_quota_window.py(自检 --self-test，14 例含 4 组故障注入)
+echo ""
+echo "【P2b】额度窗口状态(E96：5小时滚动窗口 / 周窗口，只读不烧额度)"
+quota_window_out=$(python3 "$WORKSPACE/scripts/check_quota_window.py" --json 2>/dev/null)
+if [ -z "$quota_window_out" ]; then
+  warn "额度窗口查询失败（无法读取 MiniMax 额度状态）—— 这不影响判定，只是少了可见性"
+else
+  qw_used=$(printf '%s' "$quota_window_out" | python3 -c "import json,sys;print(json.load(sys.stdin).get('interval_used_pct','?'))" 2>/dev/null)
+  qw_window=$(printf '%s' "$quota_window_out" | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('interval_window','?'))" 2>/dev/null)
+  qw_weekly=$(printf '%s' "$quota_window_out" | python3 -c "import json,sys;print(json.load(sys.stdin).get('weekly_used_pct','?'))" 2>/dev/null)
+  qw_exhausted=$(printf '%s' "$quota_window_out" | python3 -c "import json,sys;print(json.load(sys.stdin).get('quota_exhausted'))" 2>/dev/null)
+  if [ "$qw_exhausted" = "True" ]; then
+    bad "额度窗口已用尽（5小时窗口 $qw_window 已用 $qw_used · 周窗口已用 $qw_weekly）—— 闸门跳过属真实额度不足，等窗口重置"
+  else
+    ok "额度窗口正常（5小时窗口 $qw_window 已用 $qw_used · 周窗口已用 $qw_weekly）"
+  fi
+fi
+
 # ── P3. 时间戳基准一致性（E85）────────────────────────────
 #
 #   E85 诊断出：`memory/quota-history.jsonl` 里混着两种时间戳
@@ -2897,6 +2940,35 @@ if [ $? -eq 0 ]; then
 else
   bad "【W12】【R】落地回执判据单测失败 -- 判据可能抓不到「声称落地但没落地」的吹牛"
   printf '%s\n' "$w12_unit_out" | sed 's/^/    /'
+fi
+PASS=$((PASS + 1))
+
+echo "【W13】额度窗口可见性 + 闸门 reason 分类单测(2026-12-30 加:E96)"
+
+# 2026-12-30 新增（E96）：
+#   两组单测合在一起，因为它们保护的是**同一条链路的两端**：
+#     ① scripts/check_quota_window.py --self-test
+#        → 额度窗口读取（5小时/周窗口）的正确性 + 4 组故障注入
+#     ② scripts/test_e96_gate_reason.py
+#        → 闸门「抓行 + 分类」不许被预检的**兜底文案污染**
+#
+# ⚠️ 为什么②必须有**反向保护**：
+#   修分类时最容易犯的错是「把判据改弱」——
+#   比如为了不打成 quota 而把 quota 也一起去掉 → **真故障反而被藏起来**。
+#   → 单测必须同时锁住两个方向：
+#     真·上游 500 / 超时 / DNS / 502 → **不能**报 quota（防假阳性）
+#     真·额度耗尽（429+Token Plan / 402）→ **必须**报 quota（防漏报）
+w13a_out=$(python3 scripts/check_quota_window.py --self-test 2>&1)
+w13b_out=$(python3 scripts/test_e96_gate_reason.py 2>&1)
+if [ $? -eq 0 ] && printf '%s' "$w13a_out" | grep -q '__SELF_TEST_FAILED__=0' \
+   && printf '%s' "$w13b_out" | grep -q '__SELF_TEST_FAILED__=0'; then
+  w13a_cases=$(printf '%s' "$w13a_out" | grep -oP '__SELF_TEST_PASSED__=\K[0-9]+')
+  w13b_cases=$(printf '%s' "$w13b_out" | grep -oP '__SELF_TEST_PASSED__=\K[0-9]+')
+  ok "【W13】额度窗口可见性 + 闸门 reason 分类单测通过（窗口 ${w13a_cases} 例 · 分类 ${w13b_cases} 例，含假阳性与漏报双向防护）"
+else
+  bad "【W13】额度窗口可见性 + 闸门 reason 分类单测失败 -- 额度状态可能读错，或闸门可能把上游故障误报成「该充值」"
+  printf '%s\n' "$w13a_out" | sed 's/^/    /'
+  printf '%s\n' "$w13b_out" | sed 's/^/    /'
 fi
 PASS=$((PASS + 1))
 
