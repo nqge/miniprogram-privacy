@@ -145,6 +145,14 @@ for _t in ("quota", "upstream_busy", "rate_limited"):
 
 # ---------------------------------------------------------------- ⑨
 print("\n【⑨】旧版双记录（blocked+skipped 同 ts）不能被数成两次")
+# ⚠️ 2026-12-31 修正本用例的**期望**（不是改判据，是把过期期望对齐 E78）：
+#   本用例的 4 次跳过全在 **2026-11-17 同一天**（跨度 0.34 小时）→
+#   按 **E78**（2026-11-19 落地，db18550）：条数够但**跨度不够**
+#   → 判成「一次事故的重试」→ 归 **WARN**，**不占用额度告警名额**。
+#   → 所以它**不该**出现在 problems（FAIL）里，而该出现在 warns 里。
+#   ⚠️ 旧期望（本文件 2026-11-17 写的）要求它出现在 problems →
+#      E78 落地后一直没同步 → 长期红 2 条（2026-12-31 实测才注意到）。
+#   → 判据本身**是对的**（跨度短就不该报「持续枯竭」），改的是测试期望。
 _rows = [
     ("daily-learning-gate", "2026-11-17-090032", "blocked", "结论：**上游瞬时过载**（不是额度问题）—— 重试后仍不通"),
     ("daily-learning-gate", "2026-11-17-090152", "skipped", "upstream_busy"),
@@ -155,10 +163,30 @@ _rows = [
 _p, _w, _d = cgs.judge(_rows)
 check("blocked 归一化为 skipped 后算成连续",
       _d.get("daily-learning-gate", {}).get("best_streak", 0) >= 2, _d)
-check("消息里出现 upstream_busy",
-      bool(_p) and "upstream_busy" in _p[0], _p[0] if _p else "")
-check("消息**不含**原始预检文本",
-      bool(_p) and "结论：" not in _p[0], _p[0] if _p else "")
+# E78：跨度仅 0.34 小时 → 归 WARN（一次事故的重试），**不是** FAIL
+check("同日连跳（跨度不足）不占用额度告警名额 → 归 WARN",
+      not _p and bool(_w), f"p={_p} w={_w}")
+check("WARN 消息里出现 upstream_busy",
+      bool(_w) and "upstream_busy" in _w[0], _w[0] if _w else "")
+check("WARN 消息**不含**原始预检文本",
+      bool(_w) and "结论：" not in _w[0], _w[0] if _w else "")
+
+# ⚠️ **反向保护用例**（2026-12-31 加）：把同一组数据**拉开跨度**（跨多天）→
+#   必须重新变成 FAIL（problems）→ 证明上面那条 WARN 不是把真故障放过去了。
+_rows_span = [
+    ("daily-learning-gate", "2026-11-14-090032", "blocked", "结论：**上游瞬时过载**（不是额度问题）—— 重试后仍不通"),
+    ("daily-learning-gate", "2026-11-14-090152", "skipped", "upstream_busy"),
+    ("daily-learning-gate", "2026-11-16-092039", "blocked", "结论：**上游瞬时过载**（不是额度问题）—— 重试后仍不通"),
+    ("daily-learning-gate", "2026-11-16-092039", "skipped", "upstream_busy"),
+    ("daily-learning-gate", "2026-11-18-093831", "triggered", ""),
+]
+_p2, _w2, _d2 = cgs.judge(_rows_span)
+check("反向保护：跨天连跳仍报 FAIL（跨度够长）",
+      bool(_p2), f"p={_p2} w={_w2}")
+check("反向保护：FAIL 消息里出现 upstream_busy",
+      bool(_p2) and "upstream_busy" in _p2[0], _p2[0] if _p2 else "")
+check("反向保护：FAIL 消息**不含**原始预检文本",
+      bool(_p2) and "结论：" not in _p2[0], _p2[0] if _p2 else "")
 
 print("\n" + "=" * 60)
 print(f" 结果: PASS={PASS} FAIL={FAIL}")
@@ -173,10 +201,15 @@ print("\n【⑩】上游原因的消息必须能被 healthcheck 归进「等你�
 #   → 但上游过载**谁都不用做什么**（1-5 分钟自己好），而且已经恢复了
 #   → 长期性假警报。
 #   → 修法：措辞里明确写「**无需处理**」，并让 WAITING_PATTERNS 认这个词。
+# ⚠️ 2026-12-31：数据**拉开到跨天**（原来全在 11-17 同一天）
+#   —— 同日连跳按 E78 判成「一次事故的重试」→ 归 WARN，
+#      本用例要验的「措辞」就落在 warns 里、够不着 problems 的 FAIL 措辞。
+#   → 这里只改**数据跨度**（保持「连跳 3 次后恢复」的形状），
+#      验的仍然是同一件事：**上游原因的消息必须能被 is_waiting 认出来**。
 _rows_busy = [
-    ("daily-learning-gate", "2026-11-17-090152", "skipped", "upstream_busy"),
-    ("daily-learning-gate", "2026-11-17-092039", "skipped", "upstream_busy"),
-    ("daily-learning-gate", "2026-11-17-092823", "skipped", "upstream_busy"),
+    ("daily-learning-gate", "2026-11-14-090152", "skipped", "upstream_busy"),
+    ("daily-learning-gate", "2026-11-15-092039", "skipped", "upstream_busy"),
+    ("daily-learning-gate", "2026-11-16-092823", "skipped", "upstream_busy"),
     ("daily-learning-gate", "2026-11-17-093831", "triggered", ""),
 ]
 _p2, _w2, _d2 = cgs.judge(_rows_busy)
@@ -187,9 +220,9 @@ check("消息不含「需要充值」", "需要充值" not in _msg, _msg)
 
 # 额度原因**不能**说「无需处理」（那是反过来的错）
 _rows_quota = [
-    ("daily-learning-gate", "2026-11-17-090152", "skipped", "quota"),
-    ("daily-learning-gate", "2026-11-17-092039", "skipped", "quota"),
-    ("daily-learning-gate", "2026-11-17-092823", "skipped", "quota"),
+    ("daily-learning-gate", "2026-11-14-090152", "skipped", "quota"),
+    ("daily-learning-gate", "2026-11-15-092039", "skipped", "quota"),
+    ("daily-learning-gate", "2026-11-16-092823", "skipped", "quota"),
     ("daily-learning-gate", "2026-11-17-093831", "triggered", ""),
 ]
 _p3, _w3, _d3 = cgs.judge(_rows_quota)

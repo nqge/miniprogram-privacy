@@ -642,6 +642,11 @@ while IFS= read -r line; do
     PASS*) ok "${line#PASS }" ;;
     FAIL*) bad "${line#FAIL }" ;;
     WARN*) printf "  \033[33m⚠️  WARN\033[0m  %s\n" "${line#WARN }" ;;
+    # ⚠️ 2026-12-31 加：UNKNOWN = **判据测不了**（数据源停更），不是「正常」。
+    #   旧写法没这个 case → 这一行会被**静默丢掉** → 巡检显示「一切正常」，
+    #   而真相是「这个断言已经 33 天没测过任何东西」。
+    #   → 归 WARN（不是 FAIL：它不是已确认的故障，是已确认的**盲区**）。
+    UNKNOWN*) printf "  \033[33m⚠️  WARN\033[0m  %s\n" "${line#UNKNOWN }" ;;
   esac
 done <<< "$quota_report"
 

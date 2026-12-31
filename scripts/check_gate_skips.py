@@ -132,9 +132,9 @@ def _classify_reason_text(reason: str) -> str:
 
 
 def _ts_to_epoch(ts: str):
-    """把归一化后的 ts（YYYY-MM-DD-HHMMSS）转成 epoch 秒；失败返回 None。
+    """把 ts 转成 epoch 秒；解析不了返回 None。
 
-    用于跨源去重时比较「两条记录是不是同一次决策」。
+    用于跨源去重时比较「两条记录是不是同一次决策」，以及算跨度。
 
     ⚠️ 2026-12-30 修正（E98 连带发现）：**尾部带 Z 的时间戳必须容忍**。
       真实历史里的 ts 是 UTC 带 Z（`2026-11-29T01:00:37Z`，E85 统一过基准），
@@ -145,33 +145,46 @@ def _ts_to_epoch(ts: str):
         30 天的中断被报成「跨度仅 0.0 小时 → 一次事故的重试」
       → 真·持续枯竭被降级成 WARN，**永远不占额度告警名额**。
       → 修法：容忍尾部 Z（长度 17 或 18 都接受），再按固定格式解析。
+
+    ⚠️ 2026-12-31 修正（第三次踩同一个坑）：**别在这里自己写解析**。
+      这个函数上一版用「长度白名单（17/18）」当格式判据 →
+      遇到 `2026-11-16T09:00:00`（ISO 带 T，19 字符）就 **返回 None** →
+      跨度又变成 0.0 小时 / 0 个自然日 → **真枯竭又被降级成 WARN**。
+      ⚠️ **危险的形状**：解析失败**不报错**，只是「跨度算不出来」
+        → 上层把「算不出来」当成「跨度很短」→ **静默降级告警**。
+      → 修法：**复用 `quota_ts.parse_ts`**（E85 的统一解析器，支持全部 ISO 形态），
+        只额外处理它不认的 `YYYY-MM-DD-HHMMSS`（闸门日志文件名的格式）。
+        → **判据不抄一份**（TOOLS.md 铁律：抄版判据会悄悄漂移）。
     """
     t = (ts or "").strip()
-    # len("2026-11-16-090000") = 17；带 Z 的 = 18
-    if len(t) not in (17, 18):
+    if not t:
         return None
-    # ⚠️ 2026-12-30 修正（E98 连带发现 2）：**带 Z 的是 UTC，不带的是本地**。
-    #   两个数据源的时区基准**不一样**：
-    #     · `memory/gate-history.jsonl` 的 ts → **UTC 带 Z**（E85 统一过基准）
-    #     · 闸门日志文件名 `...-YYYY-MM-DD-HHMMSS` → **本地 CST**（进程启动时刻）
-    #   旧代码把 Z 剥掉后按**朴素本地时间**解析 → UTC 的那个被**平移了 8 小时**
-    #   → 同一次决策的两条记录相差 **28766 秒**（真实只差 34 秒）
-    #   → 下面的「跨源 5 分钟去重」**永远不触发** → 一次决策被数成两次
-    #   → 连续跳过的次数被**虚高**（今天实测：报 38 次，真实 30 次）
-    #   → 修法：**带 Z 按 UTC 解析，不带 Z 按本地解析**，两个基准各归各的。
-    import datetime
-    is_utc = t.endswith("Z")
-    if is_utc:
-        t = t[:-1]
-    if len(t) != 17:
-        return None
+
+    # 优先走**统一解析器**（支持 ISO 带 T / 带 Z / 带偏移 / 带空格 / 裸 ISO）
+    dt = None
     try:
-        dt = datetime.datetime.strptime(t, "%Y-%m-%d-%H%M%S")
-        if is_utc:
-            dt = dt.replace(tzinfo=datetime.timezone.utc)
-        return dt.timestamp()
+        from quota_ts import parse_ts
+        dt = parse_ts(t, naive_is_local=True)
     except Exception:
-        return None
+        dt = None
+
+    if dt is None:
+        # 兜底：`YYYY-MM-DD-HHMMSS`（闸门日志文件名格式，本地时间）
+        #   ⚠️ 带 Z 的是 UTC，不带的是本地 —— 两个数据源基准不同（E98 连带发现 2）
+        try:
+            import datetime
+            is_utc = t.endswith("Z")
+            core = t[:-1] if is_utc else t
+            if len(core) != 17:
+                return None
+            dt = datetime.datetime.strptime(core, "%Y-%m-%d-%H%M%S")
+            if is_utc:
+                dt = dt.replace(tzinfo=datetime.timezone.utc)
+            else:
+                dt = dt.replace(tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
+        except Exception:
+            return None
+    return dt.timestamp()
 
 
 def parse_result(text: str) -> str | None:
@@ -498,9 +511,25 @@ def judge(logs):
                     f"截至 {detail[name]['best_streak_end_ts']}，现已恢复）"
                     f" -- {why}")
             else:
+                # ⚠️ 2026-12-31 修：这里的「最后一次」**不能**用 `rows[-1][0]`。
+                #   `rows` 含**诊断型行**（check_only）→ 一条手动 `--check` 探测
+                #   （result=ok）会排在最后 → 措辞变成
+                #   「最后一次 2026-12-31-005828Z，已连续跳过 6 次」，
+                #   而那一次其实**根本没跳**（是成功的诊断探测）→
+                #   **读的人会被误导成「今天还在跳」**。
+                #   → 必须取**连续跳过段的最后一个 skipped 行** = `streak_end_ts`
+                #     （这段的结束点必然是 skipped，因为段是连续的）。
+                #   → 同时把「诊断型行」的存在说明白，避免读者困惑
+                #     「我刚测过是好的，为什么还报」。
+                diag_note = ""
+                _last_raw = rows[-1] if rows else None
+                if _last_raw and _last_raw[3]:      # 第 4 个字段 = check_only
+                    diag_note = ("；注意：最新一条是**诊断型探测**（check_only，"
+                                 "不是真实运行），已从连续段统计中剔除")
                 problems.append(
                     f"{name} 最近连续 {consecutive} 次被闸门跳过"
-                    f"-- 最后一次 {rows[-1][0]}，已连续跳过 {consecutive} 次；{why}"
+                    f"-- 最后一次**真实跳过** {streak_end_ts}，"
+                    f"已连续跳过 {consecutive} 次；{why}{diag_note}"
                 )
         elif retry_only:
             # ⚠️ E78：条数够但**跨度不够** → 这不是持续枯竭，

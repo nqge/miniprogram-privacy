@@ -161,6 +161,30 @@ check("格式混用的 3 次连续跳过 → FAIL", bool(p3), rows)
 check("FAIL 消息含「需要充值」（quota 原因）",
       p3 and "需要充值" in p3[0], p3[0] if p3 else "")
 
+# ⚠️ 2026-12-31 加：锁死「**跨度必须真的算出来**」这件事。
+#   背景：`_ts_to_epoch` 曾用「长度白名单（17/18）」当格式判据 →
+#     遇到 ISO 带 T（19 字符）就返回 None → 跨度恒为 0.0 小时 / 0 个自然日
+#     → **真·持续枯竭被静默降级成 WARN**（"一次事故的重试"）。
+#   ⚠️ 危险的形状：**解析失败不报错**，只是「跨度算不出来」，
+#     上层把「算不出来」当成「跨度很短」→ 告警被静默吞掉。
+#   → 下面直接断言跨度数值，**不让它有机会悄悄变成 0**。
+_d3 = cgs.judge(rows)[2].get("daily-learning-gate", {})
+check("跨度天数算得出来（不是 0）",
+      _d3.get("streak_span_days", 0) >= 2, _d3)
+check("跨度小时数算得出来（不是 0.0）",
+      _d3.get("streak_span_hours", 0.0) > 6, _d3)
+check("跨度够长 → 判成持续枯竭（span_ok=True）",
+      _d3.get("span_ok") is True, _d3)
+
+# 反向保护：**同日**连跳（跨度不足）必须仍判成「一次事故的重试」→ 不报 FAIL。
+#   （证明上面那条不是把「什么都报 FAIL」放过去了）
+_same_day = [("daily-learning-gate", "2026-11-17-090152", "skipped", "quota"),
+             ("daily-learning-gate", "2026-11-17-092039", "skipped", "quota"),
+             ("daily-learning-gate", "2026-11-17-092823", "skipped", "quota")]
+_p_same, _w_same, _d_same = cgs.judge(_same_day)
+check("反向保护：同日连跳（跨度不足）不报 FAIL",
+      not _p_same and bool(_w_same), f"p={_p_same} w={_w_same}")
+
 print()
 print("=" * 60)
 print(f" 结果: PASS={PASS} FAIL={FAIL}")

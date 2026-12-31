@@ -267,6 +267,33 @@ def analyze(today=None, window_days=WINDOW_DAYS, threshold=THRESHOLD_DAYS, histo
         if prev_start <= d <= prev_end and classify_evidence(state, det) == L3_CONFIRMED:
             prev_days.add(day)
     skips, skip_days = count_quota_gate_skips(today, window_days)
+
+    # ── 数据新鲜度（2026-12-31 实测踩坑）────────────────────────────
+    # ⚠️ **「窗口内 0 天耗尽」有两种完全不同的含义**：
+    #   ① 真的测了 7 天，一次都没耗尽   → 正常
+    #   ② **根本没测过**（数据源停了）→ 断言在报假绿
+    # 实测：`memory/quota-history.jsonl` 最新记录停在 2026-11-28，
+    #   而 `record_quota_probe.py` 是 `openclaw-quick-health.service` 的
+    #   ExecStartPost —— 该 timer 已停用 → **没人再写这个文件**。
+    #   → 巡检报「PASS 最近 7 天确认额度耗尽 0 天」——**假的**，
+    #     它统计的是一份 33 天前的陈旧数据。
+    # → 修法：窗口内**一条记录都没有** → 判为 **stale（数据陈旧）**，
+    #   明确报「无法判断」，**绝不报 PASS**。
+    window_records = 0
+    last_record_day = None
+    window_start = today - datetime.timedelta(days=window_days - 1)
+    for day, _state, _detail in history:
+        try:
+            d = datetime.date.fromisoformat(day)
+        except Exception:
+            continue
+        if window_start <= d <= today:
+            window_records += 1
+        if last_record_day is None or d > last_record_day:
+            last_record_day = d
+    stale = window_records == 0
+    staleness_days = (today - last_record_day).days if last_record_day else None
+
     return {
         "today": today,
         "days": days,                      # 确认（L3）耗尽天数
@@ -278,6 +305,10 @@ def analyze(today=None, window_days=WINDOW_DAYS, threshold=THRESHOLD_DAYS, histo
         "skip_days": skip_days,
         "threshold": threshold,
         "window_days": window_days,
+        "window_records": window_records,  # 窗口内记录数（新鲜度判据）
+        "stale": stale,                    # 数据源是否已停更
+        "staleness_days": staleness_days,  # 停更天数
+        "last_record_day": last_record_day.isoformat() if last_record_day else None,
     }
 
 
@@ -346,6 +377,7 @@ def _self_test():
     # 用例 5：历史文件缺失 → 不报（还没记录过，不是故障）
     r5 = analyze(today=today, history=[])
     check("用例5 历史缺失不报", r5["days"] == 0, f"days={r5['days']}")
+    check("用例5 历史缺失=数据陈旧", r5["stale"] is True, f"stale={r5['stale']}")
 
     # 用例 6：窗口外的耗尽不计入
     h6 = mkhist([
@@ -410,6 +442,57 @@ def _self_test():
     # 用例 12：非耗尽状态不参与分级
     check("用例12 ok状态不分类", classify_evidence("ok", L3) == "", "")
 
+    # ── 数据新鲜度用例（2026-12-31 实测踩坑后新增）────────────
+    # 背景：`memory/quota-history.jsonl` 最新记录停在 2026-11-28，
+    #   而写入者是 `openclaw-quick-health.service` 的 ExecStartPost，
+    #   该 timer 已停用 → **数据源停更**。
+    #   实测后果：巡检报「PASS 最近 7 天确认额度耗尽 0 天」——**假绿**，
+    #   因为「0 天耗尽」的真相是「一天都没测」。
+    # → 核心不变量：**窗口内 0 条记录 ⇒ stale ⇒ 绝不报 PASS。**
+
+    # 用例 13：窗口内**有**记录 → 不是 stale（正常情况）
+    h13 = mkhist([
+        ("2026-11-21", "ok", "有可用 provider"),
+        ("2026-11-22", "ok", "有可用 provider"),
+        ("2026-11-23", "ok", "有可用 provider"),
+    ])
+    r13 = analyze(today=today, history=h13)
+    check("用例13 有记录=非陈旧", r13["stale"] is False, f"stale={r13['stale']}")
+    check("用例13 窗口记录数正确", r13["window_records"] == 3, f"n={r13['window_records']}")
+
+    # 用例 14：记录**全部陈旧**（窗口外）→ stale=True
+    h14 = mkhist([
+        ("2026-10-20", "ok", "有可用 provider"),
+        ("2026-10-21", "ok", "有可用 provider"),
+    ])
+    r14 = analyze(today=today, history=h14)
+    check("用例14 窗口外记录=陈旧", r14["stale"] is True, f"stale={r14['stale']}")
+    check("用例14 陈旧时窗口记录数为0", r14["window_records"] == 0, f"n={r14['window_records']}")
+    check("用例14 记录最后日期可追溯", r14["last_record_day"] == "2026-10-21",
+          f"last={r14['last_record_day']}")
+
+    # ── ⚠️ 反向保护用例（最关键的一条）────────────────────────
+    # 用例 15：**数据新鲜 + 真的耗尽** → 仍然必须报 FAIL，
+    #   绝不能因为加了 stale 判断就把真故障放过去。
+    #   （这是 E95/E98 反复强调的「修判据必须同时加反向保护」）
+    h15 = mkhist([
+        ("2026-11-20", "quota_exhausted", L3),
+        ("2026-11-21", "quota_exhausted", L3),
+        ("2026-11-22", "quota_exhausted", L3),
+        ("2026-11-23", "quota_exhausted", L3),
+        ("2026-11-23", "ok", "有可用 provider"),   # 当天也有正常记录 → 数据是新鲜的
+    ])
+    r15 = analyze(today=today, history=h15)
+    check("用例15 真耗尽仍被识别(反向保护)", r15["days"] >= 3, f"days={r15['days']}")
+    check("用例15 真耗尽时非陈旧", r15["stale"] is False, f"stale={r15['stale']}")
+    check("用例15 真耗尽仍触发FAIL阈值", r15["days"] >= r15["threshold"],
+          f"days={r15['days']} threshold={r15['threshold']}")
+
+    # 用例 16：**陈旧 + 窗口外有真耗尽** → 不能把老数据算进窗口（用例 6 的延伸）
+    r16 = analyze(today=today, history=h6)
+    check("用例16 陈旧数据不冒充当前结论", r16["days"] == 0 and r16["stale"] is True,
+          f"days={r16['days']} stale={r16['stale']}")
+
     print(f"__SELF_TEST_PASSED__={passed}")
     print(f"__SELF_TEST_FAILED__={len(fails)}")
     for f in fails:
@@ -424,7 +507,19 @@ def main():
     r = analyze()
     lines = []
     lv = r["by_level"]
-    if r["days"] >= r["threshold"]:
+
+    # ⚠️ **数据陈旧优先于一切结论**（2026-12-31 实测）
+    #   数据源停更时，「0 天耗尽」是**空集为真**，不是「测了都没耗尽」。
+    #   → 报 PASS = 报假绿。必须报「无法判断」。
+    if r.get("stale"):
+        lines.append(
+            f"UNKNOWN 最近 {r['window_days']} 天**一条额度探测记录都没有**（数据源已停更）"
+            f" —— 窗口内记录数 {r['window_records']} 条，"
+            f"最后一条记录在 {r['last_record_day']}（已停更 {r['staleness_days']} 天）"
+            " → **无法判断额度状况**（不是「额度正常」！）"
+            " ← 修法：把 record_quota_probe.py 挂到仍在运行的 timer 上"
+        )
+    elif r["days"] >= r["threshold"]:
         # ⚠️ **只报一条**（E66：不重复报）
         #   同一个事实拆成 8 行 → 「等你」列表被淹没 → 长期项越多越没人看
         #   → 细节压缩进这一条的括号里。
@@ -438,7 +533,7 @@ def main():
     else:
         lines.append(
             f"PASS 最近 {r['window_days']} 天确认额度耗尽 {r['days']} 天"
-            f"（<{r['threshold']} 天，属正常波动）"
+            f"（<{r['threshold']} 天，属正常波动；窗口内实测 {r['window_records']} 条记录）"
         )
     # 证据分级透明化（E91）：让「结论是证据推的还是标签推的」一眼可见
     weak = []
