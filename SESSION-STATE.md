@@ -1,6 +1,27 @@
 # SESSION-STATE.md
 
-> **最后更新**: 2026-12-31 09:25
+> **最后更新**: 2026-12-31 10:58
+>
+> **🛑 2026-12-31 10:53 —— 牛哥哥指令：停止每日学习**
+> **一句话**：**「每日学习」是 systemd timer（不是 OpenClaw cron）** ——
+>   只关 cron 任务等于**什么都没关**（它本来就是 disabled，靠 timer 触发）。
+> - **真正的执行链**（两层，必须都断）：
+>   ① `openclaw-daily-learning.timer`（systemd，每天 09:00）→ ② `daily_learning_gate.py` 额度闸门
+>   → ③ `openclaw cron run <id>` → ④ cron 任务 `daily-learning`（`enabled: false`，**被闸门强制触发**）
+>   → **注意 ③ 这一步会 run 一个 disabled 的任务** → 所以「任务 disabled」**不等于**不会跑
+> - **已执行**：`systemctl --user disable --now openclaw-daily-learning.timer`
+>   → 实测 `is-enabled=disabled` · `is-active=inactive` · `list-timers` 里已消失
+>   · cron 任务 `daily-learning` 本身也显式 `cron disable`（双保险，防手动 `cron run`）
+> - **⚠️ 附带发现并修掉的副作用**：该 service 的 `ExecStartPost=record_quota_probe.py`
+>   是 `memory/quota-history.jsonl` 的**唯一写入者** → 停掉它 = 数据源停更
+>   → `check_quota_sustained.py` 的「7 天额度耗尽 0 天」会退化成**空集为真的假绿**
+>   （正是 E99 刚修好的那个坑！）→ **已改挂到 `openclaw-healthcheck.service`**
+>   （仍在跑，每天 07:00，纯脚本不烧额度）→ 实测手动执行写入成功
+>   → 原文件已备份 `.bak-20261231-105516`
+> - **注意**：巡检里 daily-learning 相关的 FAIL/WARN 是**历史数据**（跳过段 11-29→12-28），
+>   停用后**不会再新增**，旧段会随时间窗自然滚出 —— **不需要去清历史**
+> - **未动**：`daily-reflection`（每周日 07:00）**仍启用** —— 牛哥哥只说「每日学习」，
+>   每周反思是另一件事，**没让我停就不停**
 >
 > **🔍 08:56 心跳（巡检 2 条 FAIL 追到底 —— 都不是额度问题）**
 > **一句话**：**「额度枯竭」的告警来自一个 12-28 就修好的 bug，但它统计的是修复之前的老数据。**

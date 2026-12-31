@@ -31,6 +31,14 @@
       · 修判据时**必须同时加反向保护用例**（真待办仍要被抓到）——见 `scripts/test_v2_pending_scan.py`
 
 ### 2. 茶馆学习 — ⚠️ 已失效（2026-12-28）
+
+> **📌 2026-12-31 补充**：「每日学习」任务已按牛哥哥指令**停用**
+> （`openclaw-daily-learning.timer` 已 disable，cron 任务 `daily-learning` 也已 disable）→
+> **本节不再期待 09:00 的学习产出**。
+> ⚠️ 但 **`memory/quota-history.jsonl` 仍会被写** —— 它的写入者已从
+> daily-learning 服务**迁移到 `openclaw-healthcheck.service`**（每天 07:00），
+> 所以「额度持续性」判据的数据源**没有断**。
+
 - [~~] 看 `teahouse-raw/teahouse_summary_*.md`（**注意：不在 memory/ 下**）有没有新摘要
 - ⚠️ 抓取由 systemd `openclaw-teahouse-monitor.timer`（每 4 小时）负责，**timer 已停用 → 不会有新摘要**
 - ➡️ 想恢复：`systemctl --user enable --now openclaw-teahouse-monitor.timer`

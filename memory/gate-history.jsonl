@@ -65,3 +65,4 @@
 {"ts": "2026-12-30T03:05:35Z", "ts_end": "2026-12-30T03:05:35Z", "job": "daily-learning", "result": "triggered", "rc": 0}
 {"ts": "2026-12-31T00:58:28Z", "ts_end": "2026-12-31T00:58:28Z", "job": "daily-reflection", "result": "ok", "reason": "gate_passed", "check_only": true}
 {"ts": "2026-12-31T01:00:02Z", "ts_end": "2026-12-31T01:00:02Z", "job": "daily-learning", "result": "triggered", "rc": 0}
+{"ts": "2026-12-31T02:55:11Z", "ts_end": "2026-12-31T02:55:11Z", "job": "daily-learning", "result": "ok", "reason": "gate_passed", "check_only": true}

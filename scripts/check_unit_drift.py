@@ -72,7 +72,9 @@ UNITS = {
         "checks": [],
     },
     "openclaw-daily-learning.timer": {
-        "enabled": True,
+        # 2026-12-31：牛哥哥指令「停止每日学习」→ 故意停用。
+        # 标成 disabled 后，漂移检查不再要求它 is-enabled=enabled。
+        "enabled": False,
         "checks": [],
     },
     "openclaw-daily-reflection.timer": {

@@ -349,10 +349,19 @@ python3 scripts/verify_l1_retrieval.py
 > [weight:medium] [time:active]
 
 ### 每日学习任务
-- ✅ **08:00** - 学习计划生成
-- ✅ **09:00** - 茶馆学习总结
-- ✅ **15:00** - 实战练习
-- ✅ **21:00** - 每日反思
+> [entity:每日学习] [cat:用户指令] [weight:critical] [time:active]
+> [rel:牛哥哥→指令→停止每日学习] [rel:导致→定时任务停用]
+
+- ❌ **每日学习：已于 2026-12-31 按牛哥哥指令停用**
+  （`openclaw-daily-learning.timer` 已 disable · cron 任务 `daily-learning` 已 disable）
+- ⚠️ **注意**：每日学习是 **systemd timer**，不在 OpenClaw cron 里 ——
+  cron 任务本身一直是 `disabled`，靠闸门 `cron run` 强制触发 → **关 cron 等于没关**
+- ⚠️ **停服务前先看 ExecStartPost**：额度历史写入者 `record_quota_probe.py`
+  原本挂在 daily-learning 上 → 已**迁移到 `openclaw-healthcheck.service`**
+  （否则额度持续性判据会退化成「空集为真的假绿」）
+- ✅ **仍保留**：每日反思（`daily-reflection`，每周日 07:00）—— 牛哥哥只让停「每日学习」
+- ✅ **仍保留**：巡检（healthcheck，每日 07:00）、日志清理（每日 04:30）
+
 
 ### 学习资源
 - **茶馆讨论**: https://github.com/ythx-101/openclaw-qa
