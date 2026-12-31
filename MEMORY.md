@@ -360,7 +360,24 @@ python3 scripts/verify_l1_retrieval.py
   原本挂在 daily-learning 上 → 已**迁移到 `openclaw-healthcheck.service`**
   （否则额度持续性判据会退化成「空集为真的假绿」）
 - ✅ **仍保留**：每日反思（`daily-reflection`，每周日 07:00）—— 牛哥哥只让停「每日学习」
-- ✅ **仍保留**：巡检（healthcheck，每日 07:00）、日志清理（每日 04:30）
+
+### 🛑 2026-12-31 11:00 —— 定时任务「全部停掉」（指令升级）
+> [entity:牛哥哥] [cat:用户指令] [weight:critical] [time:active]
+> [rel:牛哥哥→指令→停掉所有定时任务] [rel:导致→7个timer停用]
+
+- ❌ **7 个 OpenClaw systemd timer 全部 disabled + inactive**：
+  `healthcheck` · `log-cleanup` · `daily-learning` · `daily-reflection` ·
+  `quick-health` · `backup-audit` · `teahouse-monitor`
+- ✅ **唯一保留**：`openclaw-quota-probe.timer`（每小时 07 分，**纯脚本不烧额度**）
+  → 理由：`quota-history.jsonl` 原本有 4 个写入者（三个 timer 服务的 `ExecStartPost`），
+  全停 = 数据源断供 → 额度持续性判据退化成**空集为真的假绿**（E99）
+- ✅ **常驻服务不受影响**：`openclaw-gateway` / `openclaw-embed-proxy` 仍 enabled+active
+- ⚠️ **连锁后果**：
+  ① 巡检不再自动跑 → 心跳需**手动** `bash scripts/healthcheck.sh`
+  ② 日志不再自动清理 → 需手动 `bash scripts/log_cleanup.sh`（日志按**大小**轮转不按天）
+  ③ 茶馆监控不会恢复
+- 📌 **教训**：停一组 timer 前**先查每个服务的 `ExecStartPost`** ——
+  副产物常挂在不相干的服务上，停了不会有人提醒你
 
 
 ### 学习资源

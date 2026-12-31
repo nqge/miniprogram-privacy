@@ -172,10 +172,6 @@ for svc in openclaw-gateway.service openclaw-embed-proxy.service; do
 done
 
 # systemd timer(纯脚本任务用 timer 跑,不消耗模型时间)
-tmr=$(systemctl --user is-active openclaw-log-cleanup.timer 2>/dev/null)
-if [ "$tmr" = "active" ]; then ok "openclaw-log-cleanup.timer = active"
-else bad "openclaw-log-cleanup.timer = ${tmr:-missing} - 日志轮转不会自动清理"; fi
-
 # 2026-11-02 新增：纯脚本任务从 agentTurn 型 cron 迁到 systemd timer
 # 背景：MiniMax Token Plan 用量上限触发 429 → agentTurn 型 cron 10-30/10-31/11-01 连挂 3 天。
 #       巡检/备份审计/茶馆抓取都是纯脚本（E8），不该依赖模型额度。
@@ -195,7 +191,17 @@ DISABLED_BY_OPERATOR=(
   "openclaw-backup-audit.timer"     # 2026-12-28 牛哥哥「全关」
   "openclaw-teahouse-monitor.timer" # 2026-12-28 牛哥哥「全关」
   "openclaw-quick-health.timer"     # 2026-12-28 牛哥哥「全关」
+  # 2026-12-31 牛哥哥「全部停掉」：
+  "openclaw-healthcheck.timer"      # 每日 07:00 巡检
+  "openclaw-log-cleanup.timer"      # 每日 04:30 日志清理
+  "openclaw-daily-learning.timer"   # 每日 09:00 每日学习
+  "openclaw-daily-reflection.timer" # 每周日 07:00 每日反思
 )
+# ⚠️ 2026-12-31 说明：巡检/日志清理/每日学习/每日反思停用后，
+#   **它们不再是「有 cron 兜底」的纯脚本任务了** ——
+#   巡检要**手动**跑（bash scripts/healthcheck.sh），
+#   日志清理要**手动**跑（bash scripts/log_cleanup.sh）。
+#   → 声明它们是「有意停用」而非「静默停摆」，避免每天报假 FAIL。
 
 is_operator_disabled() {
   local u="$1"
@@ -204,6 +210,12 @@ is_operator_disabled() {
   done
   return 1
 }
+
+tmr=$(systemctl --user is-active openclaw-log-cleanup.timer 2>/dev/null)
+if [ "$tmr" = "active" ]; then ok "openclaw-log-cleanup.timer = active"
+elif is_operator_disabled "openclaw-log-cleanup.timer"; then
+  warn "openclaw-log-cleanup.timer = ${tmr:-missing} — 已按牛哥哥 12-31 指令停用（日志需手动清理）"
+else bad "openclaw-log-cleanup.timer = ${tmr:-missing} - 日志轮转不会自动清理"; fi
 
 for t in openclaw-healthcheck.timer openclaw-backup-audit.timer openclaw-teahouse-monitor.timer; do
   tst=$(systemctl --user is-active "$t" 2>/dev/null)

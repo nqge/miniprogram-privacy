@@ -6,24 +6,35 @@
 > 原因：MiniMax Token Plan 额度有限，每次心跳要注入 ~60k token 上下文。
 > **真正的 30 分钟级监控由 systemd `openclaw-quick-health.timer` 负责（不烧模型额度）。**
 >
-> ⚠️ **2026-12-28 起：健康检查/监控 timer 大部分停用**（牛哥哥指令「全关」）。
+> ⚠️ **2026-12-31 起：OpenClaw 的 systemd timer 几乎全部停用**（牛哥哥指令「全部停掉」）。
 >
 > | 单元 | 状态 |
 > |---|---|
-> | `openclaw-healthcheck.timer` | ✅ **已恢复**（每日 07:00 全链路巡检，纯脚本不烧额度） |
+> | `openclaw-healthcheck.timer` | ❌ 停用（每日 07:00 巡检） |
+> | `openclaw-log-cleanup.timer` | ❌ 停用（每日 04:30 日志清理） |
+> | `openclaw-daily-learning.timer` | ❌ 停用（每日 09:00 每日学习） |
+> | `openclaw-daily-reflection.timer` | ❌ 停用（每周日 07:00 每日反思） |
 > | `openclaw-quick-health.timer` | ❌ 停用（每 30 分钟） |
 > | `openclaw-backup-audit.timer` | ❌ 停用（每日 03:00） |
 > | `openclaw-teahouse-monitor.timer` | ❌ 停用（每 4 小时） |
+> | `openclaw-quota-probe.timer` | ✅ **保留**（每小时 07 分，纯脚本，不烧额度） |
 >
-> → **第 1 项恢复正常**（日志每日 07:00 自动刷新）；**第 2 项仍失效**（茶馆监控已停）。
+> → **第 1 项失效**：巡检不再自动跑 → **心跳需要手动跑** `bash scripts/healthcheck.sh`
+>   （或手动 `systemctl --user start openclaw-healthcheck.service`）。
+> → **第 2 项失效**：茶馆监控已停，且**不会被恢复**（除非牛哥哥改主意）。
+> → **日志不再自动清理** → 轮转日志会持续增长，需手动跑
+>   `bash scripts/log_cleanup.sh`（⚠️ OpenClaw 日志按**大小**轮转不按天，26M/天）。
+> → **唯一保留的定时任务**是额度探测（保证 `check_quota_sustained.py` 的数据源不断）。
 
 ---
 
 ## ✅ 检查项（按顺序，先看有没有异常再看别的）
 
-### 1. 系统健康（最高优先级）— ✅ 正常（timer 已恢复）
+### 1. 系统健康（最高优先级）— ⚠️ **巡检 timer 已停用，需手动跑**
+- [ ] **主动跑一次巡检**（timer 已停，不会自动刷新）→ `bash scripts/healthcheck.sh`
 - [ ] 读 `memory/healthcheck-logs/healthcheck-*.txt` 里**最新一份** → 有「【可处理 — 现在就该修】」就修
-- [ ] 有 FAIL 时**必须复跑一次再判断**（E70：FAIL 是快照不是状态）→ `bash scripts/healthcheck.sh`
+- [ ] 有 FAIL 时**必须复跑一次再判断**（E70：FAIL 是快照不是状态）
+- [ ] **日志清理也要手动**（timer 已停）→ 检查日志体积，必要时 `bash scripts/log_cleanup.sh`
 - ⚠️ `backup-audit` 日志**不再自动刷新**（timer 已停）→ 只在需要时手动跑 `bash scripts/backup_audit.sh`
 - ⚠️ **巡检里的 FAIL 可能全是假的**（2026-12-28 实测：23 项里 15 项是判据自己过期了）→
       **先分辨「真故障」和「判据过期」再动手**，别照着假 FAIL 改系统

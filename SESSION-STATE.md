@@ -1,6 +1,30 @@
 # SESSION-STATE.md
 
-> **最后更新**: 2026-12-31 10:58
+> **最后更新**: 2026-12-31 11:05
+>
+> **🛑🛑 2026-12-31 11:00 —— 牛哥哥指令升级：定时任务「全部停掉」**
+> **一句话**：**7 个 OpenClaw timer 全部 disabled/inactive**，只留 1 个新的纯脚本 timer。
+> - **已停（全部 disabled + inactive）**：
+>   `healthcheck`(07:00) · `log-cleanup`(04:30) · `daily-learning`(09:00) ·
+>   `daily-reflection`(周日07:00) · `quick-health`(30min) · `backup-audit`(03:00) ·
+>   `teahouse-monitor`(4h)
+> - **✅ 保留（新增）**：`openclaw-quota-probe.timer`（每小时 07 分）
+>   —— **纯脚本**（`record_quota_probe.py`），**不烧模型额度**
+>   → 理由：`quota-history.jsonl` 原本有 **4 个** 写入者（daily-learning /
+>     daily-reflection / healthcheck / quick-health 的 `ExecStartPost`），
+>     全部停用后数据源断供 → `check_quota_sustained.py` 的「7 天耗尽 0 天」
+>     会退化成**空集为真的假绿**（E99 刚修好的坑）→ 给它**独立专用 timer**
+>   → 实测：服务手动触发写入成功 · journal 有记录 · 每小时自动跑
+> - **⚠️ 停用的连锁后果（心跳须知）**：
+>   ① **巡检不再自动跑** → 心跳要**手动** `bash scripts/healthcheck.sh`
+>   ② **日志不再自动清理** → OpenClaw 日志按**大小**轮转不按天（26M/天）→ 需手动 `log_cleanup.sh`
+>   ③ **茶馆监控不会恢复**（除非牛哥哥改主意）
+>   ④ **常驻服务不受影响**：`openclaw-gateway` / `openclaw-embed-proxy` 仍 enabled+active ✅
+> - **修掉的过期判据**：`scripts/check_unit_drift.py` 里 3 个 timer 的 `enabled` 期望
+>   还写着 True（healthcheck / log-cleanup / daily-reflection）→ 改成 False →
+>   **判据漂移检查 PASS=60 FAIL=0**
+> - **教训**：停一组 timer 时，**先查每个服务的 `ExecStartPost`** ——
+>   副产物（这里就是额度历史写入）通常挂在不相干的服务上，停了没人提醒。
 >
 > **🛑 2026-12-31 10:53 —— 牛哥哥指令：停止每日学习**
 > **一句话**：**「每日学习」是 systemd timer（不是 OpenClaw cron）** ——
@@ -1473,7 +1497,7 @@ provider 级故障兜底无效（【M】）· 4 个死亡 provider 凭证待清�
 
 ---
 <!-- BEGIN:gen_healthcheck_status -->
-**巡检现状**: 46 组断言，每日 07:00 自动运行 + 飞书告警｜PASS=110 FAIL=2 WARN=6
+**巡检现状**: 46 组断言，每日 07:00 自动运行 + 飞书告警｜PASS=108 FAIL=2 WARN=8
 <!-- END:gen_healthcheck_status -->
 
 ## 🧠 上下文状态

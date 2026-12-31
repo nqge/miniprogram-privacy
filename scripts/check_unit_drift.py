@@ -37,7 +37,8 @@ UNITS = {
         "checks": [],
     },
     "openclaw-log-cleanup.timer": {
-        "enabled": True,
+        # 2026-12-31：牛哥哥指令「定时任务全停」→ 故意停用。
+        "enabled": False,
         "checks": [],
     },
     "openclaw-quick-health.timer": {
@@ -58,6 +59,16 @@ UNITS = {
     # 2026-11-02 新增：纯脚本任务从 agentTurn 型 cron 迁到 systemd timer
     # （背景：MiniMax Token Plan 触发 429 → agentTurn 型 cron 连挂 3 天；E8）
     "openclaw-healthcheck.timer": {
+        # 2026-12-31：牛哥哥指令「定时任务全停」→ 故意停用。
+        "enabled": False,
+        "checks": [],
+    },
+    # 2026-12-31 新增：额度探测历史的**专用** timer（每小时一次）。
+    #   存在理由：定时任务全停后，quota-history.jsonl 原本的三个写入者
+    #   （daily-learning / daily-reflection / healthcheck 的 ExecStartPost）
+    #   全部不再触发 → check_quota_sustained.py 会退化成「空集为真的假绿」(E99)。
+    #   它是**纯脚本**任务，不烧模型额度。
+    "openclaw-quota-probe.timer": {
         "enabled": True,
         "checks": [],
     },
@@ -78,7 +89,8 @@ UNITS = {
         "checks": [],
     },
     "openclaw-daily-reflection.timer": {
-        "enabled": True,
+        # 2026-12-31：牛哥哥指令「定时任务全停」→ 故意停用。
+        "enabled": False,
         "checks": [],
     },
     "openclaw-healthcheck.service": {
@@ -151,6 +163,11 @@ TIMERS = {
     # 2026-11-16 新增：daily-reflection 闸门（周日 07:00）
     "openclaw-daily-reflection.timer": [
         ("TimersCalendar", "OnCalendar", "每周日 07:00"),
+        ("Persistent", None, "关机/休眠错过的会补跑"),
+    ],
+    # 2026-12-31 新增：额度探测历史的专用 timer（每小时一次）
+    "openclaw-quota-probe.timer": [
+        ("TimersCalendar", "OnCalendar", "每小时 07 分"),
         ("Persistent", None, "关机/休眠错过的会补跑"),
     ],
 }
