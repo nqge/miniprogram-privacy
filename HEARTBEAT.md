@@ -47,8 +47,14 @@
 > （`openclaw-daily-learning.timer` 已 disable，cron 任务 `daily-learning` 也已 disable）→
 > **本节不再期待 09:00 的学习产出**。
 > ⚠️ 但 **`memory/quota-history.jsonl` 仍会被写** —— 它的写入者已从
-> daily-learning 服务**迁移到 `openclaw-healthcheck.service`**（每天 07:00），
+> daily-learning 服务**迁移到专用的 `openclaw-quota-probe.service`**
+> （**每小时 07 分**，由 `openclaw-quota-probe.timer` 驱动，timer 保留），
 > 所以「额度持续性」判据的数据源**没有断**。
+> ⚠️ 2026-12-31 12:07 订正：本节原写「迁移到 `openclaw-healthcheck.service`（每天 07:00）」——
+>   **不准确**：healthcheck 的 **timer 已停用**，且该服务上**并没有**挂
+>   `record_quota_probe.py` → 靠它写数据的话，数据源会**真的断供**，
+>   `check_quota_sustained.py` 又会退化成 E99 说的「空集为真的假绿」。
+>   → 真正在写的是 `openclaw-quota-probe.service`（每小时，比每天更密）。
 
 - [~~] 看 `teahouse-raw/teahouse_summary_*.md`（**注意：不在 memory/ 下**）有没有新摘要
 - ⚠️ 抓取由 systemd `openclaw-teahouse-monitor.timer`（每 4 小时）负责，**timer 已停用 → 不会有新摘要**
