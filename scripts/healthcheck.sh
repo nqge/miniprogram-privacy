@@ -3047,6 +3047,28 @@ else
 fi
 PASS=$((PASS + 1))
 
+echo "【W16】【Q】巡检 timer 停用判据单测(2027-01-01 加:E70 判据过期)"
+
+# 2027-01-01 新增：
+#   牛哥哥 2026-12-28 有意停用了 openclaw-healthcheck.timer，
+#   但【Q】判据硬要求「当天必须有 timer 产出的巡检日志」→ 之后每天报一次假 FAIL。
+#   修法：判据先问「timer 是不是有意停的」→ disabled 则降级为 PASS。
+#
+#   ⚠️ 修判据必须带**反向保护**（HEARTBEAT.md 的规矩）：
+#     - timer disabled 且无日志 → 不报 FAIL（本次修复的目标）
+#     - timer **enabled** 且无日志 → **必须仍报 FAIL**（真故障：该跑没跑）
+#     - 查不到 timer 状态 → 保守起见**仍报 FAIL**（未知不等于没事）
+#   否则就是把「抓不到故障」换成「什么都报不出来」。
+w16_unit_out=$(python3 scripts/test_q_timer_disabled.py 2>&1)
+if [ $? -eq 0 ]; then
+  w16_unit_cases=$(printf '%s' "$w16_unit_out" | grep -oP '__SELF_TEST_PASSED__=\K[0-9]+')
+  ok "【W16】巡检 timer 停用判据单测通过（${w16_unit_cases} 个用例，含真故障反向保护）"
+else
+  bad "【W16】巡检 timer 停用判据单测失败 -- timer 停用时不该报 FAIL，但真故障（timer enabled 却没跑）仍必须报出来"
+  printf '%s\n' "$w16_unit_out" | sed 's/^/    /'
+fi
+PASS=$((PASS + 1))
+
 echo "【U】cron 实测耗时 vs 超时余量(防明天早上撞超时)"
 
 # 2026-10-27 07:10 补:
@@ -3178,7 +3200,7 @@ echo "【Q】巡检是否真的跑过 + 巡检说明是否与脚本同步"
 #      —— E20/E31:验证了脚本却没验证「说明」,等于没验证
 #      —— E34:手写清单必然过期,所以清单由脚本生成,不手写
 inst_report=$(python3 - << 'PY4' 2>/dev/null
-import importlib.util, re, sys
+import importlib.util, re, sys, subprocess
 from datetime import date
 from pathlib import Path
 WS = Path('/root/.openclaw/workspace')
@@ -3193,9 +3215,30 @@ rc = 0
 #      b) 最近一次**跑完**的巡检(有结果行的那份)是不是在 2 天内
 today = date.today().isoformat()
 logs = sorted(LOG_DIR.glob(f'healthcheck-{today}*.txt'))
+
+# ⚠️ 2027-01-01 修正(E70 判据过期):巡检 timer 已被牛哥哥于 2026-12-28 **有意停用**
+#   → 「当天没有 timer 产出的日志」是**预期的**,不是故障。
+#   → 旧判据不知道 timer 已停 → 每天报一次假 FAIL(「timer 没跑或跑失败」)。
+#   → 现在先问「timer 是不是有意停的」:
+#     - timer **disabled** → 判据降级为 PASS/WARN(说明是被停用的,不是坏了)
+#     - timer **enabled**  → 保持原判据(真故障:该跑没跑)
+def _timer_enabled(name):
+    try:
+        out = subprocess.run(
+            ['systemctl', '--user', 'is-enabled', f'{name}.timer'],
+            capture_output=True, text=True, timeout=10)
+        return out.stdout.strip() == 'enabled'
+    except Exception:
+        return None   # 查不到 → 不知道,按原判据处理
+
+_timer_state = _timer_enabled('openclaw-healthcheck')
 if not logs:
-    print(f'FAIL 今日({today})巡检日志未产出 - systemd timer 没跑或跑失败')
-    rc = 1
+    if _timer_state is False:
+        print(f'PASS 今日无巡检日志 - openclaw-healthcheck.timer 已按指令停用(非故障)')
+        print('INFO 巡检改为心跳时手动执行: bash scripts/healthcheck.sh')
+    else:
+        print(f'FAIL 今日({today})巡检日志未产出 - systemd timer 没跑或跑失败')
+        rc = 1
 else:
     print(f'PASS 今日巡检已启动({logs[-1].name})')
     last_done = None

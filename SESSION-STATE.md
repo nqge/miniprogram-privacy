@@ -1,7 +1,27 @@
 # SESSION-STATE.md
 
-> **最后更新**: 2026-12-31 11:05
+> **最后更新**: 2027-01-01 08:15
 >
+> **🔍 2027-01-01 08:10 —— 心跳巡检：3 个 FAIL 全是「过期告警」，但发现磁盘 92%**
+> - 手动跑 `bash scripts/healthcheck.sh` → **PASS=105 FAIL=3 WARN=8**
+> - **3 个 FAIL 逐个复跑后判定为假（判据/历史过期，不是真故障）**：
+>   ① `daily-learning-gate 连续 30 次被闸门跳过` → 连续段止于 **2026-12-28T09:00Z**（学习任务被停那天）；
+>      实测闸门现在 `--check` = `GATE_RESULT=ok gate_passed`，`quota_preflight` = **「额度可用」** → **不用充值**
+>   ② `daily-reflection-gate 连续 6 次跳过` → 最后一次**真实**跳过 2026-12-27，同一批额度枯竭历史
+>   ③ `今日巡检日志未产出` → 【Q】判据硬要求「当天有 timer 日志」，但 healthcheck timer
+>      已于 **2026-12-28 13:32 按指令 disable** → 判据在期待一个被有意停掉的东西
+> - **顺手清掉的残留**：`openclaw-quick-health.service` 的 `failed` 状态（2026-12-28 13:02 因
+>   当时 3 个 provider 全 401/404 而失败，现在 provider 全好、timer 已停 → 不会自动拉起）
+>   → `systemctl --user reset-failed openclaw-quick-health.service` ✅
+> - **⚠️ 真风险：磁盘 92%（35G/40G，剩 3.2G）**
+>   大头**不是 OpenClaw**：`snapd` 4.1G · `containerd` 2.6G · `journal` 2.1G ·
+>   `/root/go` 2.1G · `.cache` 1.4G · `.openclaw` 1.2G · `miragescan` 1.2G
+>   → **OpenClaw 自己日志只有 356K**（`/tmp/openclaw`）→ 日志不是元凶
+>   → 清理涉及删外部依赖（snap/containerd/go cache）→ **待牛哥哥拍板**
+> - 正常项：只 `openclaw-quota-probe.timer` 在跑（额度历史数据源未断）· gateway/embed-proxy active ·
+>   L1 99/99 · Embeddings ready · 索引 161/161 · 茶馆 pending=0 · W1–W15 单测全 PASS
+>
+> **🛑🛑 2026-12-31 11:00 —— 牛哥哥指令升级：定时任务「全部停掉」**
 > **🛑🛑 2026-12-31 11:00 —— 牛哥哥指令升级：定时任务「全部停掉」**
 > **一句话**：**7 个 OpenClaw timer 全部 disabled/inactive**，只留 1 个新的纯脚本 timer。
 > - **已停（全部 disabled + inactive）**：
@@ -1497,7 +1517,7 @@ provider 级故障兜底无效（【M】）· 4 个死亡 provider 凭证待清�
 
 ---
 <!-- BEGIN:gen_healthcheck_status -->
-**巡检现状**: 46 组断言，每日 07:00 自动运行 + 飞书告警｜PASS=108 FAIL=2 WARN=8
+**巡检现状**: 47 组断言，每日 07:00 自动运行 + 飞书告警｜PASS=108 FAIL=2 WARN=8
 <!-- END:gen_healthcheck_status -->
 
 ## 🧠 上下文状态
