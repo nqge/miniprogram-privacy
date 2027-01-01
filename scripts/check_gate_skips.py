@@ -367,6 +367,22 @@ def judge(logs):
         #   （否则一条手动探测行就把整段连续中断切断 —— 30 天枯竭被洗成 2 天。）
         streak_rows = [r for r in rows if not r[3]]
 
+        # ⚠️ 2027-01-01 修：**按时间戳排序**再去算连续段和跨度。
+        #   契约上 judge 收的是「时间升序」，但**真实数据不保证升序** ——
+        #   实测合并后的 70 条里有 **5 处乱序**（全是 check_only 诊断行
+        #   被插在了比它早的位置，例如 12-28 05:43 排在 12-28 09:00 之后）。
+        #
+        #   乱序的代价不是「多报」，是**算错**：
+        #   跨度计算要求 `e1 >= e0`（末 ≥ 首），乱序时首 > 末 →
+        #   → `streak_span_hours = 0` → `span_ok = False` →
+        #   → **持续枯竭被误判成「一次事故的重试」**（retry_only）→ 只给 WARN
+        #   → 真·长期枯竭被降级（2027-01-01 写单测时踩到）。
+        #
+        #   → 判据自己**不假设输入有序**：先排序，再算。
+        def _ts_key(_r):
+            return re.sub(r"[TZ:-]", "", str(_r[0]))[:14]
+        streak_rows.sort(key=_ts_key)
+
         # 从最新往回数连续 skipped（**当前**还在跳的这段）
         consecutive = 0
         reasons: list[str] = []
@@ -411,6 +427,44 @@ def judge(logs):
                 if res == "skipped" and reason:
                     streak_reasons.append(reason)
         recovered = best_streak >= FAIL_CONSECUTIVE and consecutive < FAIL_CONSECUTIVE
+
+        # ⚠️ 2027-01-01 修（假告警 · 「还在跳」误判）：
+        #   `consecutive` 是**从最新一条往回数**的连续 skipped。
+        #   但 `streak_rows` 过滤掉了 check_only 诊断行 →
+        #   **最新的真实记录**可能是一条很久以前的 skipped，
+        #   而那之后只有诊断型 ok → `consecutive` 仍 = 那一段的条数
+        #   → 判据以为「**现在还在跳**」→ 措辞写「需要充值」
+        #   → **实际闸门早就通了**（daily-reflection 最后一次真实跳过
+        #     是 2026-12-26，之后只有 check_only 的 ok）→ 制造无用动作。
+        #
+        #   修法：判断「还在跳」不能只看**条数**，还要看**这段跳过结束到现在过了多久**。
+        #   → 连续段结束已超过 GRACE 天 → 即使 consecutive >= 阈值，也按「已恢复」措辞。
+        #   （保留 FAIL 级别：历史枯竭值得留痕，只是不该催人现在去充值）
+        _GRACE_DAYS = 2
+        _streak_end_dt = None
+        try:
+            import datetime as _dt_mod
+            _raw_end = streak_rows[best_end_idx][0] if best_end_idx >= 0 else None
+            if _raw_end:
+                _core = re.sub(r"[TZ:-]", "", str(_raw_end))[:14]
+                _streak_end_dt = _dt_mod.datetime.strptime(_core, "%Y%m%d%H%M%S")
+        except Exception:
+            _streak_end_dt = None
+
+        _days_since_streak_end = None
+        if _streak_end_dt is not None:
+            try:
+                _now = _dt_mod.datetime.now(_streak_end_dt.tzinfo)
+                _days_since_streak_end = (_now - _streak_end_dt).total_seconds() / 86400.0
+            except Exception:
+                _days_since_streak_end = None
+
+        _stale_streak = (
+            _days_since_streak_end is not None
+            and _days_since_streak_end > _GRACE_DAYS
+        )
+        if _stale_streak:
+            recovered = True
 
         # ⚠️ 2026-11-18（E78）：**次数必须换算成时长**。
         #   只数条数 → 「同一起上游 529 被 timer 重试 3 遍」= 27 分钟，
@@ -460,6 +514,8 @@ def judge(logs):
             "sustained": sustained,
             "retry_only": retry_only,
             "recovered": recovered,
+            "days_since_streak_end": _days_since_streak_end,
+            "stale_streak": _stale_streak,
             "last_result": rows[-1][1],
             "last_ts": rows[-1][0],
             # 最近一条**真**（非诊断）运行的结果 —— 诊断型 ok 不构成「跑起来了」的证据
@@ -504,6 +560,21 @@ def judge(logs):
                        "；**上游瞬时过载，无需处理**，等上游恢复即可")
             if recovered:
                 # 措辞要区分：**已经恢复了**，但历史里有一段连续跳过
+                #
+                # ⚠️ 2027-01-01 修（假告警）：
+                #   `why` 里写死「额度长期枯竭，需要充值（E74）」→
+                #   但**已恢复**意味着现在闸门是通的、额度是够的 →
+                #   这句话会让人**现在去充值**（实际不需要）→ 主动制造无用动作。
+                #   → 「已恢复」和「仍在枯竭」是**两种不同状态**，措辞必须不同：
+                #     · 已恢复 → 说明历史 + 明确「**当前无需处理**」
+                #     · 仍在枯竭 → 才提充值
+                #   （保留 FAIL 级别：历史枯竭值得知道，见下方自测 12/13）
+                if all_quota:
+                    why = ("额度长期枯竭**（历史）**，但**现已恢复** → "
+                           "**当前无需充值**（E74）；"
+                           "若再次连续跳过并持续到今天，再考虑充值")
+                else:
+                    why = f"{why}（**现已恢复，当前无需处理**）"
                 problems.append(
                     f"{name} 最近曾连续 {best_streak} 次被闸门跳过"
                     f"（{streak_start_ts} → {streak_end_ts}，"
@@ -747,6 +818,48 @@ def self_test() -> int:
     p2, w2, d2 = judge(rows_two)
     assert not p2, f"2 次不到阈值不该 FAIL: {p2}"
     assert w2, "2 次连跳后恢复应给 WARN"
+
+    # 15) ⚠️ 2027-01-01（假告警修复）反向保护：
+    #     「连续段结束已久」→ 措辞必须说**当前无需充值**，
+    #     但**绝不能**因此把这段历史从 FAIL 里抹掉（要留痕）。
+    #
+    #     现场：daily-reflection 最后一次**真实**跳过是 2026-12-26，
+    #     之后只有 check_only 诊断行（被过滤掉）→ consecutive 仍 = 6
+    #     → 判据以为「现在还在跳」→ 写「需要充值」→ 但闸门早通了。
+    import datetime as _dt
+    _today = _dt.datetime.now(_dt.timezone.utc)
+    # ⚠️ 测试数据有**两个**必须同时满足的条件（2027-01-01 实测连踩两次）：
+    #   ① 时间戳**各不相同** —— judge 按 (闸门名, ts, result) 去重，
+    #      三条同一时刻会被压成 1 条 → 算成「连续 1 次」→ 不到阈值。
+    #   ② 必须**跨天**（E78）—— 同一���内的连跳算「一次事故被重试」
+    #      → 判为 WARN 而非 FAIL。跨度不够 → 根本进不了 FAIL 分支。
+    #   （两次失败时一度以为是实现错了 —— 其实是**测试数据自己**不合格。）
+    _old = [(_today - _dt.timedelta(days=30 + i)).strftime("%Y-%m-%d-%H%M%S")
+            for i in range(3)]
+    _recent = [(_today - _dt.timedelta(days=i)).strftime("%Y-%m-%d-%H%M%S")
+               for i in range(3)]
+    rows_stale = [
+        ("daily-learning-gate", _old[0], "skipped", "quota"),
+        ("daily-learning-gate", _old[1], "skipped", "quota"),
+        ("daily-learning-gate", _old[2], "skipped", "quota"),
+    ]
+    ps, ws, ds = judge(rows_stale)
+    assert ps, "久远的连续跳过仍要留痕（不能因为「已恢复」就不报）"
+    assert "无需充值" in ps[0], f"应明确写当前无需充值: {ps[0]}"
+    assert ds["daily-learning-gate"].get("stale_streak") is True, ds
+
+    # 15b) ⚠️ **反向保护**：连续段是**当前**的（最近 3 天）→
+    #      必须**仍然**指控充值，不能被「已恢复」逻辑放过。
+    rows_live = [
+        ("daily-learning-gate", _recent[0], "skipped", "quota"),
+        ("daily-learning-gate", _recent[1], "skipped", "quota"),
+        ("daily-learning-gate", _recent[2], "skipped", "quota"),
+    ]
+    pl, wl, dl = judge(rows_live)
+    assert pl, "**当前**正在连续跳过必须报出来（真故障不能放过）"
+    assert "需要充值" in pl[0], f"当前枯竭就该提示充值: {pl[0]}"
+    assert "无需充值" not in pl[0], f"当前枯竭不该说无需充值: {pl[0]}"
+    assert dl["daily-learning-gate"].get("stale_streak") is False, dl
 
     print("【G】闸门跳过判据自检: ✅ 全部通过")
     return 0

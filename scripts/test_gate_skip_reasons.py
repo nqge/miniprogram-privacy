@@ -54,7 +54,39 @@ def check(name, cond, detail=""):
 
 
 def mk(reason, n=3, name="daily-learning-gate"):
-    return [(name, f"2026-11-1{i}-090000", "skipped", reason) for i in range(n)]
+    """造 n 条连续 skipped 记录。
+
+    ⚠️ 2027-01-01 修：**必须用动态的「最近几天」**，不能用固定日期。
+       固定日期（2026-11-10 之类）会随时间流逝变成「久远的连续段」→
+       判据按 E101 归类为「已恢复 → 当前无需充值」→
+       → 这条断言（「quota 消息要说需要充值」）就会**恒假**。
+       （同 TOOLS.md 记的坑：依赖真实基准日的断言不能写死日期。）
+    """
+    import datetime as _dt
+    _now = _dt.datetime.now(_dt.timezone.utc)
+    out = []
+    for i in range(n):
+        ts = (_now - _dt.timedelta(days=n - 1 - i)).strftime("%Y-%m-%d-%H%M%S")
+        out.append((name, ts, "skipped", reason))
+    return out
+
+
+def mk_historical(reason, n=3, days_ago=30, name="daily-learning-gate"):
+    """造 n 条**久远**的连续 skipped（用于验证「已恢复」措辞）。"""
+    import datetime as _dt
+    _now = _dt.datetime.now(_dt.timezone.utc)
+    out = []
+    for i in range(n):
+        ts = (_now - _dt.timedelta(days=days_ago + n - 1 - i)).strftime("%Y-%m-%d-%H%M%S")
+        out.append((name, ts, "skipped", reason))
+    return out
+
+
+def _ts_days_ago(days_ago):
+    """days_ago 天前的时间戳（YYYY-MM-DD-HHMMSS）。"""
+    import datetime as _dt
+    _now = _dt.datetime.now(_dt.timezone.utc)
+    return (_now - _dt.timedelta(days=days_ago)).strftime("%Y-%m-%d-%H%M%S")
 
 
 print("=" * 60)
@@ -86,6 +118,14 @@ check("quota → 消息说「需要充值」",
       p_q and "需要充值" in p_q[0], p_q[0] if p_q else "(无)")
 check("upstream_busy → 消息说「不是额度」且「不用充值」",
       p_u and "不是额度" in p_u[0] and "不用充值" in p_u[0], p_u[0] if p_u else "(无)")
+
+# ⚠️ 2027-01-01（E101）反向保护：**久远**的连续跳过 →
+#    措辞必须说「当前无需充值」（不能催人现在去充）。
+#    正向用例 mk() 用「最近几天」→ 仍在枯竭 → 说「需要充值」。
+p_h, _, _ = cgs.judge(mk_historical("quota"))
+check("久远的连续跳过 → 仍要留痕(有 FAIL)", bool(p_h), "(无)")
+check("久远的连续跳过 → 说「当前无需充值」",
+      p_h and "无需充值" in p_h[0], p_h[0] if p_h else "(无)")
 check("rate_limited → 消息说「不是额度」且「不用充值」",
       p_r and "不是额度" in p_r[0] and "不用充值" in p_r[0], p_r[0] if p_r else "(无)")
 check("三种原因的消息互不相同",
@@ -219,17 +259,39 @@ check("消息含「无需处理」（让 is_waiting 认得出来）", "无需处
 check("消息不含「需要充值」", "需要充值" not in _msg, _msg)
 
 # 额度原因**不能**说「无需处理」（那是反过来的错）
+#
+# ⚠️ 2027-01-01（E101）拆成两个场景 —— 之前只有一个用例，
+#    而且它**带了恢复记录**（triggered）→ 判据正确地说「现已恢复 → 无需充值」，
+#    断言却还在要求「需要充值」→ 冲突。
+#    真相：**「仍在枯竭」和「已恢复」是两种状态，措辞本就该不同**。
+#    → 现在分别验证：
+#      A) 还在连跳（**没有**恢复记录）→ 必须说「需要充值」
+#      B) 连跳后已恢复 → 必须说「当前无需充值」（反向保护）
 _rows_quota = [
-    ("daily-learning-gate", "2026-11-14-090152", "skipped", "quota"),
-    ("daily-learning-gate", "2026-11-15-092039", "skipped", "quota"),
-    ("daily-learning-gate", "2026-11-16-092823", "skipped", "quota"),
-    ("daily-learning-gate", "2026-11-17-093831", "triggered", ""),
+    ("daily-learning-gate", _ts_days_ago(2), "skipped", "quota"),
+    ("daily-learning-gate", _ts_days_ago(1), "skipped", "quota"),
+    ("daily-learning-gate", _ts_days_ago(0), "skipped", "quota"),
 ]
 _p3, _w3, _d3 = cgs.judge(_rows_quota)
 check("额度原因连跳 3 次 → 有 FAIL", bool(_p3), _p3)
 _msg3 = _p3[0] if _p3 else ""
 check("额度原因的消息说「需要充值」", "需要充值" in _msg3, _msg3)
 check("额度原因的消息**不含**「无需处理」", "无需处理" not in _msg3, _msg3)
+
+# B) 反向保护：连跳后**已恢复** → 不该再催人充值
+_rows_quota_ok = [
+    ("daily-learning-gate", _ts_days_ago(3), "skipped", "quota"),
+    ("daily-learning-gate", _ts_days_ago(2), "skipped", "quota"),
+    ("daily-learning-gate", _ts_days_ago(1), "skipped", "quota"),
+    ("daily-learning-gate", _ts_days_ago(0), "triggered", ""),
+]
+_p3b, _w3b, _d3b = cgs.judge(_rows_quota_ok)
+check("额度连跳后已恢复 → 仍有 FAIL 留痕", bool(_p3b), _p3b)
+_msg3b = _p3b[0] if _p3b else ""
+check("额度连跳后已恢复 → 说「当前无需充值」",
+      "无需充值" in _msg3b, _msg3b)
+check("额度连跳后已恢复 → 不催人现在充值",
+      "需要充值" not in _msg3b or "无需充值" in _msg3b, _msg3b)
 
 print()
 print("=" * 60)
