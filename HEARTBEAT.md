@@ -34,6 +34,16 @@
 - [ ] **主动跑一次巡检**（timer 已停，不会自动刷新）→ `bash scripts/healthcheck.sh`
 - [ ] 读 `memory/healthcheck-logs/healthcheck-*.txt` 里**最新一份** → 有「【可处理 — 现在就该修】」就修
 - [ ] 有 FAIL 时**必须复跑一次再判断**（E70：FAIL 是快照不是状态）
+- ⚠️ **手动跑巡检不会写日志文件**（只有 timer 跑才写 `memory/healthcheck-logs/`）
+  → 所以**最新一份日志永远是旧的** → 判断「巡检跑过没」要看**命令输出**，
+  不要只看日志目录
+- ✅ **2027-01-01 已修**：【Q】判据过期（timer 停用却要求当天日志）→ 已改为
+  「先问 timer 状态：disabled→PASS / enabled→FAIL / 查不到→保守 FAIL」，
+  反向保护单测在【W16】组（8 例）。**这一条不会再报假 FAIL 了。**
+- ⚠️ **仍会报的 2 个 FAIL（已知为历史遗留，不是当前故障）**：
+  `daily-learning-gate` / `daily-reflection-gate` 的「连续跳过」告警
+  → 连续段止于 **2026-12-28**，闸门现在实测 `ok / gate_passed`，额度可用
+  → **不用充值**，别照着它去改系统
 - [ ] **日志清理也要手动**（timer 已停）→ 检查日志体积，必要时 `bash scripts/log_cleanup.sh`
 - ⚠️ `backup-audit` 日志**不再自动刷新**（timer 已停）→ 只在需要时手动跑 `bash scripts/backup_audit.sh`
 - ⚠️ **巡检里的 FAIL 可能全是假的**（2026-12-28 实测：23 项里 15 项是判据自己过期了）→
